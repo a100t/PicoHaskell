@@ -275,7 +275,14 @@ optimizeModule prelude (TypeInfo env) ds core@(CoreModule binds cons) = do
       (Just p,Just q) | p == q || p == 0 || q == 0 -> Just (max p q)
       _ -> Nothing
     period _ _ = Nothing
-    binding (Bind n e) = Bind n (opt [] e)
+    -- Keep the library IDs and arities visible to callers, including PAPs.
+    -- Only replace the implementation: prefix, range and last/take fusion
+    -- can still recognize the original calls before closure conversion.
+    binding (Bind n e) = Bind n (case (lookup n prelude,e) of
+      (Just "take",Lam k (Lam xs _)) -> Lam k (Lam xs (call "\0listTake" (Var k) (Var xs)))
+      (Just "drop",Lam k (Lam xs _)) -> Lam k (Lam xs (call "\0listDrop" (Var k) (Var xs)))
+      (Just "last",Lam xs _) -> Lam xs (App (Var "\0listLast") (Var xs))
+      _ -> opt [] e)
     clause env (Clause ps r) = Clause ps (case r of
       Body e -> Body (opt env e)
       Trial e -> Trial (opt env e)
@@ -416,7 +423,9 @@ optimizeModule prelude (TypeInfo env) ds core@(CoreModule binds cons) = do
     consumer (Var "length") (App (App (Var "concatMap") f) xs) = [call "\0flatLength" f xs]
     consumer (App (Var "\0countIf") p) (App (App (Var "concatMap") f) xs) = [App (call "\0flatCount" p f) xs]
     consumer (App (Var "\0countIf") p) xs = [call "\0countPacked" p x | x <- unpacked xs]
+    consumer (App (Var "\0lengthTake") n) (App (App (Var "map") _) xs) = [call "\0lengthTake" n xs]
     consumer (Var f) (App (App (Var g) n) xs)
+      | f == "length" && lookup g prelude == Just "take" = [call "\0lengthTake" n xs]
       | lookup f prelude == Just "last" && lookup g prelude == Just "take" = [call "\0lastTake" n xs]
     consumer (Var "length") (App (App (Var "enumFromTo") a) b) = [call "\0rangeLength" a b]
     consumer (Var "length") (Var "[]") = [Lit (LInt 0)]

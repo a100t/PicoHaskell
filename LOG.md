@@ -65,13 +65,13 @@ the embedded runtime sources for development.
 
 ### Verified on x86-64 Windows, MinGW GCC 16.1.0
 
-The previous-seed bootstrap and `./build verify` reproduced the 6,119,581-byte
+The previous-seed bootstrap and `./build verify` reproduced the 6,134,696-byte
 C seed. It passed `gcc -std=c99 -pedantic-errors -fsyntax-only bootstrap/uhs.c`.
 All 79 frontend/renamer/type/Core unit tests and both direct runtime and ABI
 tests passed. The C-built compiler passed 13 diagnostics, 82 optimized
 programs and 81 unoptimized programs under GC stress. Only `Fusion` is
 skipped without optimization: its largest range contains 2^64 elements.
-GHC 9.8.4 agreed with this seed on 170 parity cases under the matrix
+GHC 9.8.4 agreed with this seed on 172 parity cases under the matrix
 above and on the four Hackage probes under GC stress. The suite caught
 incorrect prefix-minus binding, broken left sections, lossy Double output,
 escaping and empty-list/tuple rendering errors, invalid entry types, invalid
@@ -92,7 +92,42 @@ literal `float2Double (double2Float 1.1)` GHC 9.8.4 printed `1.1` at -O2
 and `1.100000023841858` at -O0; UHS retained the single-precision rounding
 in both modes. The runtime-input version agrees across the tested builds.
 
-### Comparing lazy strings with literals
+### Lazy list slices and bounded scans
+
+Optimized library `take`, `drop` and `last` keep their original arities
+and use runtime loops. `take` copies up to 16 visible cells per reservation,
+shares an entire visible suffix if it fits and stops at the cut without
+forcing the next tail. The batch scan can follow one completed update per
+link, including after GC has shortened the chain. `length (take n xs)` can
+count directly, skipping an unshared `map`. Rebuild the split runtime with
+`./build runtime` for the new entries. `ListSlices` checks limits, partial
+applications, cycles and exceptions. The direct C test collects during a
+prefix copy and checks sharing and allocation.
+
+`LocalSlices` exposed an existing optimizer bug: an entry module named
+`Uhs.Base` could supply the IDs used by library rewrites. At `f93b72e`,
+its custom `last (take 1 [7])` gave 7 instead of 12. The driver now gets
+the IDs from the embedded Prelude before loading user code. Both modes
+agree with GHC. The GHC-built compiler reproduced the seed. Unmodified
+Koka 3.2.2 passed the native, Node and diagnostic checks.
+
+Twelve rotating runs at `z` including startup, old/new UHS `-Os` vs GHC
+9.8.4 `-O2`, with managed bytes measured in separate instrumented runs:
+
+| Workload | `f93b72e` ms | New ms | GHC ms | Old bytes | New bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| MergeSort | 391.63 | 313.92 | 153.48 | 25,582,104 | 22,667,472 |
+| LinePieces | 641.60 | 479.56 | 213.88 | 57,473,592 | 42,781,992 |
+| EditDistance | 299.00 | 290.79 | 110.42 | 44,119,528 | 44,113,936 |
+
+All builds agreed at `!`, `T` and `z`. `LinePieces` reservations at `z`
+fell from 1,000,125 to 191,423. On identical compiler sources the managed
+allocation for self-emission fell from 4,677,146,704 to 4,631,869,280
+bytes. Median release time rose from 39.196 to 41.046 s over three runs
+each, with peak working sets of 246.0 vs 245.7 MiB. The compiler grew
+from 4,727,808 to 4,738,048 bytes.
+
+### Comparing lazy strings with literals (`f93b72e`)
 
 `Emit` compares a `String` directly with literal data in guards and
 Boolean results. It uses the same ASCII or counted scalar representation

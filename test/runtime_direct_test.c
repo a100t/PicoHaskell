@@ -18,6 +18,7 @@ static UhsInfo i_gc_code = { 1006, TAG_FUN, 0, 1, "test-gc-code" };
 static W f_gc_code[1] = { (W)&i_gc_code };
 extern W uhs_fun_sumPacked[], uhs_fun_productPacked[], uhs_fun_countPacked[], uhs_fun_foldPacked[];
 extern W uhs_fun_foldMap[];
+extern W uhs_fun_listTake[], uhs_fun_listDrop[], uhs_fun_listLast[], uhs_fun_lengthTake[];
 static UhsInfo i_pair = { 0, 7, 2, 2, "test-pair" };
 static UhsInfo i_false = { 0, 4, 0, 0, "False" };
 static UhsInfo i_true = { 0, 5, 0, 0, "True" };
@@ -264,6 +265,39 @@ static void check_list_runs(UhsRT *rt) {
   check(s[2] == uhs_mk_nil(rt),"reverse run tail");
   check(as_int(rt,s[3]) == chars[0] && as_int(rt,s[3]) == chars[0],"escaped mapped head");
   check(code_entries == calls + 513,"mapper sharing");
+  rt->frames = frame.next;
+}
+
+/* A shared spine can contain completed updates between cons cells. Force
+   GC during the copy, when the collector can shorten those links. */
+static void check_slices(UhsRT *rt) {
+  W s[4] = {0};
+  UhsFrame frame = {rt->frames,s,4};
+  rt->frames = &frame;
+  s[0] = apply2(rt,uhs_builtin("enumFromTo"),UHS_MKINT(1),UHS_MKINT(65));
+  check(as_int(rt,apply1(rt,uhs_builtin("length"),s[0])) == 65,"shared source length");
+  s[1] = apply2(rt,(W)uhs_fun_listDrop,UHS_MKINT(63),s[0]);
+  s[1] = uhs_eval(rt,s[1]);
+  s[2] = uhs_mk_int(rt,INT64_MAX);
+  rt->ar[0] = s[2]; rt->ar[1] = s[1];
+  size_t before = rt->alloced;
+  W suffix = uhs_call_known(rt,(W)uhs_fun_listTake,2);
+  check(suffix == s[1] && before == rt->alloced,"take shares a complete suffix");
+  rt->ar[0] = UHS_MKINT(33); rt->ar[1] = s[0];
+  check(as_int(rt,uhs_call_known(rt,(W)uhs_fun_lengthTake,2)) == 33,"bounded length");
+  check(before == rt->alloced,"bounded length copied the spine");
+
+  while (rt->hpLim - rt->hp >= 3) (void)uhs_mk_cons(rt,UHS_MKINT(0),uhs_mk_nil(rt));
+  rt->ar[0] = UHS_MKINT(33); rt->ar[1] = s[0];
+  s[3] = uhs_call_known(rt,(W)uhs_fun_listTake,2);
+  for (int i = 1; i <= 33; ++i) {
+    if (i % 16 == 0) uhs_gc(rt);
+    check(as_int(rt,list_head(rt,s[3])) == i,"take across relocated batches");
+    s[3] = list_tail(rt,s[3]);
+  }
+  check(s[3] == uhs_mk_nil(rt),"take stops at cut");
+  check(as_int(rt,apply1(rt,(W)uhs_fun_listLast,s[0])) == 65,"take changed the original list");
+  check(as_int(rt,list_head(rt,s[1])) == 64,"shared drop suffix");
   rt->frames = frame.next;
 }
 
@@ -569,6 +603,7 @@ int main(int argc, char **argv) {
   check_strings(rt);
   check_literal_order(rt);
   check_list_runs(rt);
+  check_slices(rt);
   check_survivors(rt);
   puts("runtime_direct_test: ok");
   return 0;

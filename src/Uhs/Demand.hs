@@ -70,8 +70,11 @@ prerequisite _ _ _ = Nothing
 
 lookupCall :: Names Summary -> String -> Int -> Int
 lookupCall known name arity
-  | arity == 2 && name `elem` ["==","/=","<",">","<=",">=","min","max","div","mod","quot","rem","seq","&&","||"] = 0
+  | arity == 2 && name `elem` ["==","/=","<",">","<=",">=","min","max"] = 0
+  | arity == 2 && name `elem` ["div","mod","quot","rem","seq","&&","||"] = 0
+  | arity == 2 && name `elem` ["\0listTake","\0listDrop","\0lengthTake","\0lastTake"] = 0
   | arity == 1 && name `elem` ["not","head","tail","null","fst","snd","length","reverse"] = 0
+  | arity == 1 && name == "\0listLast" = 0
   | otherwise = case findName name known of
       Just (n,i) | arity == n -> i
       _ -> -1

@@ -140,9 +140,9 @@ compileFile options@(Project _ _ _ noPrelude) optimize input src = case parseSou
           Left err -> return (Left err)
           Right initial -> do
             linked <- loadUnit options [] initial input src unit
-            return (finishProgram optimize linked)
+            return (finishProgram optimize (preludeKeys initial) linked)
     in if noPrelude || not (null (unitImports unit)) then full else
-       case linkUnit emptyLink unit >>= finishProgram optimize of
+       case linkUnit emptyLink unit >>= finishProgram optimize [] of
          Left _ -> full
          ok -> return ok
 
@@ -187,16 +187,21 @@ loadUnit options@(Project roots _ _ noPrelude) active previous input src unit@(H
            (_,Just _) -> skip
            _ -> locate candidates
 
-finishProgram :: Bool -> Linked -> Either String Program
-finishProgram optimize (Linked _ state env interfaces groups table) = do
+-- Capture only IDs from the embedded library. A later user module may
+-- itself be named Uhs.Base and export values with the same spellings.
+preludeKeys :: Linked -> [(String,String)]
+preludeKeys (Linked _ _ _ interfaces _ _) =
+  [(key,n) | Just (Interface items _) <- [lookup "Uhs.Base" interfaces],
+             Export 'v' n key _ _ <- items,n `elem` ["take","last","drop","foldl'","elem","notElem"]]
+
+finishProgram :: Bool -> [(String,String)] -> Linked -> Either String Program
+finishProgram optimize prelude (Linked _ state env interfaces groups table) = do
   mainName <- maybe (Left "RENAME ERROR: no top-level main binding") Right (findMain table)
   phase "TYPE" (validateEntry state table env mainName)
   let ds = concat (reverse groups)
       platform = any (\(n,_) -> n `elem` ["System.Process","System.Environment","System.Directory","Uhs.Time"]) interfaces
   core <- phase "CORE" (desugarModule (HsModule noSpan Nothing [] [] ds))
   let live = liveProgram mainName core
-      prelude = [(key,n) | Just (Interface items _) <- [lookup "Uhs.Base" interfaces],
-                  Export 'v' n key _ _ <- items,n `elem` ["take","last","drop","foldl'","elem","notElem"]]
       types = TypeInfo (localInts (evidenceOf state) ++ env)
   LModule closures tops cons <- phase "CORE" (if optimize then optimizeModule prelude types ds live else closureConvert live)
   native <- phase "CORE" (foreignClosures ds)

@@ -600,11 +600,12 @@ enum {
   L_COUNT_IF, L_FLAT_COUNT, L_FLAT_LENGTH, L_LAST_TAKE,
   L_FOLD_FILTER, L_FOLD_MAP, L_SHOWN_LENGTH,
   L_FOLD_PACKED, L_FILTER_PACKED, L_SUM_PACKED, L_PRODUCT_PACKED, L_COUNT_PACKED,
+  L_LIST_TAKE, L_LIST_DROP, L_LIST_LAST, L_LENGTH_TAKE,
 
   L_H_APPEND = 200, L_H_APPLY, L_H_MAP, L_H_FILTER, L_H_CONCAT,
   L_H_CONCATMAP, L_H_FOLDR, L_H_ENUMFROM, L_H_ENUMFROMTO,
   L_H_ENUMFROMTHEN, L_H_ENUMFROMTHENTO,
-  L_H_APPLY2,
+  L_H_APPLY2, L_H_TAKE,
 
   L_H_IO_PRINT = 300, L_H_IO_PUTSTR, L_H_IO_PUTSTRLN, L_H_IO_PUTCHAR,
   L_H_IO_RETURN, L_H_IO_BIND, L_H_IO_THEN, L_H_IO_FMAP,
@@ -718,6 +719,10 @@ UHS_STATIC_FUN(countIf, L_COUNT_IF, 2, "countIf");
 UHS_STATIC_FUN(flatCount, L_FLAT_COUNT, 3, "flatCount");
 UHS_STATIC_FUN(flatLength, L_FLAT_LENGTH, 2, "flatLength");
 UHS_STATIC_FUN(lastTake, L_LAST_TAKE, 2, "lastTake");
+UHS_STATIC_FUN(lengthTake, L_LENGTH_TAKE, 2, "lengthTake");
+UHS_STATIC_FUN(listTake, L_LIST_TAKE, 2, "listTake");
+UHS_STATIC_FUN(listDrop, L_LIST_DROP, 2, "listDrop");
+UHS_STATIC_FUN(listLast, L_LIST_LAST, 1, "listLast");
 UHS_STATIC_FUN(foldFilter, L_FOLD_FILTER, 4, "foldFilter");
 UHS_STATIC_FUN(foldMap, L_FOLD_MAP, 4, "foldMap");
 UHS_STATIC_FUN(foldPacked, L_FOLD_PACKED, 4, "foldPacked");
@@ -864,6 +869,7 @@ static UhsInfo uhs_info_h_apply = { L_H_APPLY, TAG_THUNK, 2, 0, "apply-thunk" };
 static UhsInfo uhs_info_h_apply2 = { L_H_APPLY2, TAG_THUNK, 3, 0, "apply2-thunk" };
 static UhsInfo uhs_info_h_map = { L_H_MAP, TAG_THUNK, 2, 0, "map-tail" };
 static UhsInfo uhs_info_h_filter = { L_H_FILTER, TAG_THUNK, 2, 0, "filter-tail" };
+static UhsInfo uhs_info_h_take = { L_H_TAKE, TAG_THUNK, 2, 0, "take-tail" };
 static UhsInfo uhs_info_h_concat = { L_H_CONCAT, TAG_THUNK, 1, 0, "concat-tail" };
 static UhsInfo uhs_info_h_concatmap = { L_H_CONCATMAP, TAG_THUNK, 2, 0, "concatMap-tail" };
 static UhsInfo uhs_info_h_foldr = { L_H_FOLDR, TAG_THUNK, 3, 0, "foldr-tail" };
@@ -1977,13 +1983,21 @@ static int uhs_equal(UhsRT *rt, W a, W b) {
 
 /* ---------------- lazy list implementations ---------------- */
 
-/* The first cons is known. Only look at direct constructor headers: an
-   indirection, suspended tail or black hole ends the run. The bound also
-   handles cyclic lists. No source pointer escapes across the reservation. */
+/* Follow one completed update, common on a second traversal. Never enter
+   a suspended tail. GC can shorten this path between counting and copying. */
+static W uhs_visible_tail(W xs) {
+  W tail = ((W *)xs)[2];
+  if (tail && UHS_ISPTR(tail) && uhs_info_at((W *)tail)->tag == TAG_IND)
+    return ((W *)tail)[1];
+  return tail;
+}
+
+/* The first cons is known. The limit bounds speculation even on a cycle.
+   No source pointer escapes across the reservation. */
 static size_t uhs_cons_run(W xs, size_t limit, int *last) {
   size_t n = 1;
   for (;;) {
-    xs = ((W *)xs)[2];
+    xs = uhs_visible_tail(xs);
     int tag = xs && UHS_ISPTR(xs) ? uhs_info_at((W *)xs)->tag : -1;
     if (tag != 2 || n == limit) {
       *last = tag == 3;
@@ -1997,21 +2011,41 @@ static W uhs_list_step(UhsRT *rt, UhsInfo *op, W xs, W arg) {
   W s[] = {xs,arg};
   UhsFrame frame = {rt->frames,s,2};
   int append = op == &uhs_info_h_append, map = op == &uhs_info_h_map;
+  int take = op == &uhs_info_h_take, filter = op == &uhs_info_h_filter;
   rt->frames = &frame;
+  int64_t count = take ? uhs_expect_int(rt,s[1]) : 0;
+  if (take && count <= 0) {
+    rt->frames = frame.next;
+    return UHS_NIL;
+  }
   for (;;) {
     int tag = uhs_match_tag(rt,&s[0]);
     if (tag == 3) {
       rt->frames = frame.next;
       return append ? s[1] : UHS_NIL;
     }
-    if (tag != 2) uhs_die(append ? "++: expected list" : map ? "map: expected list" : "filter: expected list");
-    if (append || map || uhs_expect_bool(rt,uhs_apply(rt,s[1],((W *)s[0])[1]))) break;
+    if (tag != 2) uhs_die(append ? "++: expected list" : map ? "map: expected list" :
+                          take ? "take: expected list" : "filter: expected list");
+    if (!filter || uhs_expect_bool(rt,uhs_apply(rt,s[1],((W *)s[0])[1]))) break;
     s[0] = ((W *)s[0])[2];
   }
   /* At most 16 output nodes plus one continuation. Map still delays each
      head independently. Filter must ask its predicate before copying more. */
   int last;
-  size_t n = uhs_cons_run(s[0],append ? 16 : map ? 8 : 1,&last);
+  size_t limit = filter ? 1 : map ? 8 : 16;
+  if (take && count < (int64_t)limit) limit = (size_t)count;
+  size_t n = uhs_cons_run(s[0],limit,&last);
+  if (take) {
+    /* Share a visible complete suffix. At the cut, terminate the copy
+       without allocating a thunk or entering the next source cell. */
+    if (last) {
+      rt->frames = frame.next;
+      return s[0];
+    }
+    count -= (int64_t)n;
+    last = count == 0;
+    if (!last) s[1] = uhs_mk_int(rt,count);
+  }
   size_t stride = map ? 6 : 3;
   W *base = uhs_list_cells(rt,n * (1 + map) + !last);
   /* The reservation can move the whole source. Reload the cursor now,
@@ -2025,7 +2059,7 @@ static W uhs_list_step(UhsRT *rt, UhsInfo *op, W xs, W arg) {
       p[1] = (W)(p+3);
       p[3] = (W)&uhs_info_h_apply; p[4] = s[1]; p[5] = src[1];
     } else p[1] = src[1];
-    cursor = src[2];
+    cursor = uhs_visible_tail(cursor);
     p[2] = last && i+1 == n ? (append ? s[1] : UHS_NIL) : (W)(p+stride);
     p += stride;
   }
@@ -2356,7 +2390,7 @@ static W uhs_b_reverse(UhsRT *rt, W xs) {
       p[1] = ((W *)xs)[1];
       p[2] = acc;
       acc = (W)p;
-      xs = ((W *)xs)[2];
+      xs = uhs_visible_tail(xs);
       p += 3;
     }
     if (last) break;
@@ -3660,36 +3694,30 @@ static W uhs_runtime_invoke(UhsRT *rt, int label, W node, int argc, W *argv) {
     case L_COUNT_IF: result = uhs_count(rt,a,0,b); break;
     case L_FLAT_COUNT: result = uhs_count(rt,a,b,c); break;
     case L_FLAT_LENGTH: result = uhs_count(rt,0,a,b); break;
-    case L_LAST_TAKE: {
-      int64_t limit = uhs_expect_int(rt,a);
-      c = 0;
-      while (limit > 0) {
-        --limit;
-        b = uhs_eval(rt,b);
-        if (uhs_info_at((W *)b)->tag == 3) break;
-        c = ((W *)b)[1];
+    case L_LIST_TAKE: result = uhs_list_step(rt,&uhs_info_h_take,b,a); break;
+    case L_H_TAKE: result = uhs_list_step(rt,&uhs_info_h_take,((W *)node)[2],((W *)node)[1]); break;
+    case L_LIST_DROP: case L_LENGTH_TAKE: case L_LAST_TAKE:
+    case L_LENGTH: case L_LIST_LAST: {
+      /* The cursor and the most recent head live in rooted slots b and c.
+         Drop returns the untouched suffix. Only last needs a head at all. */
+      int bounded = argc == 2;
+      int last = label == L_LAST_TAKE || label == L_LIST_LAST;
+      if (!bounded) { b = a; a = 0; }
+      /* Release the initial spine before entering any lazy tails. */
+      if (argv == rt->ar) rt->ar[bounded ? 1 : 0] = 0;
+      int64_t limit = bounded ? uhs_expect_int(rt,a) : 0;
+      uint64_t count = 0;
+      while (!bounded || (limit > 0 && count < (uint64_t)limit)) {
+        int tag = uhs_match_tag(rt,&b);
+        if (tag == 3) break;
+        if (tag != 2) uhs_die(last ? "last: expected list" :
+                              label == L_LIST_DROP ? "drop: expected list" : "length: expected list");
+        if (last) c = ((W *)b)[1];
         b = ((W *)b)[2];
+        ++count;
       }
-      if (!c) uhs_die("last: empty list");
-      result = c;
-      break;
-    }
-    case L_LENGTH: {
-      int64_t length = 0;
-      UhsRoot rx;
-      uhs_push_root(rt, &rx, &a);
-      for (;;) {
-        UhsInfo *info;
-        a = uhs_eval(rt, a);
-        if (a == 0 || UHS_ISIMM(a)) uhs_die("length: expected list");
-        info = uhs_info_at((W *)a);
-        if (info->tag == 3) break;
-        if (info->tag != 2) uhs_die("length: expected list");
-        length = uhs_int_add(length, 1);
-        a = ((W *)a)[2];
-      }
-      result = uhs_mk_int(rt, length);
-      uhs_pop_root(rt, &rx);
+      if (last && !c) uhs_die("last: empty list");
+      result = last ? c : label == L_LIST_DROP ? b : uhs_mk_int(rt,uhs_bits_to_i64(count));
       break;
     }
     case L_REVERSE: result = uhs_b_reverse(rt, a); break;
