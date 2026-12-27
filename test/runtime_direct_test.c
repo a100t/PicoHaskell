@@ -19,6 +19,7 @@ static W f_gc_code[1] = { (W)&i_gc_code };
 extern W uhs_fun_sumPacked[], uhs_fun_productPacked[], uhs_fun_countPacked[], uhs_fun_foldPacked[];
 extern W uhs_fun_foldMap[];
 extern W uhs_fun_listTake[], uhs_fun_listDrop[], uhs_fun_listLast[], uhs_fun_lengthTake[];
+extern W uhs_fun_listLookup[], uhs_fun_lookupSuffix[], uhs_fun_listElem[], uhs_fun_listNotElem[];
 static UhsInfo i_pair = { 0, 7, 2, 2, "test-pair" };
 static UhsInfo i_false = { 0, 4, 0, 0, "False" };
 static UhsInfo i_true = { 0, 5, 0, 0, "True" };
@@ -298,6 +299,36 @@ static void check_slices(UhsRT *rt) {
   check(s[3] == uhs_mk_nil(rt),"take stops at cut");
   check(as_int(rt,apply1(rt,(W)uhs_fun_listLast,s[0])) == 65,"take changed the original list");
   check(as_int(rt,list_head(rt,s[1])) == 64,"shared drop suffix");
+  rt->frames = frame.next;
+}
+
+/* The association value and remaining list must survive a collection
+   during equality. A hit must leave the value and the next cell lazy. */
+static void check_search(UhsRT *rt) {
+  W s[4] = {0};
+  UhsFrame frame = {rt->frames,s,4};
+  rt->frames = &frame;
+  int entries = thunk_entries;
+  s[0] = uhs_closure(rt,&i_thunk);
+  s[1] = uhs_closure(rt,&i_gc_thunk);
+  s[2] = uhs_alloc(rt,3);
+  ((W *)s[2])[0] = (W)&i_pair;
+  ((W *)s[2])[1] = s[1];
+  ((W *)s[2])[2] = s[0];
+  s[3] = uhs_mk_cons(rt,s[2],uhs_builtin("undefined"));
+  rt->ar[0] = UHS_MKINT(42); rt->ar[1] = s[3];
+  size_t before = rt->alloced;
+  W hit = uhs_call_known(rt,(W)uhs_fun_lookupSuffix,2);
+  check(hit == s[3] && before == rt->alloced,"lookup case did not share its hit");
+  ((W *)s[2])[1] = UHS_MKINT(42);
+  rt->ar[0] = uhs_closure(rt,&i_gc_thunk); rt->ar[1] = s[3];
+  rt->ar[2] = uhs_mk_nil(rt); rt->ar[3] = uhs_builtin("id");
+  W value = uhs_call_known(rt,(W)uhs_fun_listLookup,4);
+  check(value == s[0] && entries == thunk_entries,"lookup entered or copied the value");
+  check(as_int(rt,value) == 42 && thunk_entries == entries+1,"lookup lost payload");
+  s[1] = uhs_mk_cons(rt,s[0],uhs_builtin("undefined"));
+  check(bool_value(rt,apply2(rt,(W)uhs_fun_listElem,UHS_MKINT(42),s[1])),"member entered tail");
+  check(bool_value(rt,apply2(rt,(W)uhs_fun_listNotElem,uhs_builtin("undefined"),uhs_mk_nil(rt))),"empty notElem entered key");
   rt->frames = frame.next;
 }
 
@@ -604,6 +635,7 @@ int main(int argc, char **argv) {
   check_literal_order(rt);
   check_list_runs(rt);
   check_slices(rt);
+  check_search(rt);
   check_survivors(rt);
   puts("runtime_direct_test: ok");
   return 0;

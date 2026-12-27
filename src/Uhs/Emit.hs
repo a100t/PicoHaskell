@@ -1134,6 +1134,8 @@ fastBuiltins =
   , ("\0flatLength",("flatLength",2)), ("\0lastTake",("lastTake",2))
   , ("\0lengthTake",("lengthTake",2)), ("\0listLast",("listLast",1))
   , ("\0listTake",("listTake",2)), ("\0listDrop",("listDrop",2))
+  , ("\0listLookup",("listLookup",4)), ("\0listElem",("listElem",2)), ("\0listNotElem",("listNotElem",2))
+  , ("\0lookupSuffix",("lookupSuffix",2))
   , ("round",("round",1)), ("intToFloat",("intToFloat",1))
   , ("num+",("numAdd",2)), ("num-",("numSub",2)), ("num*",("numMul",2)), ("num^",("numPow",2))
   , ("plusPtr",("plusPtr",2)), ("castPtr",("castPtr",1)), ("peekDouble",("peekDouble",1))

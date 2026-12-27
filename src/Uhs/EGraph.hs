@@ -105,6 +105,9 @@ price (Apply f x) = Choice (cost f + cost x + charge (extract f)) (App (extract 
                     -- An identity map here is a direct list scan. Prefer it
                     -- to the equally long library call with its local loop.
                     | op == "\0foldMap" = 10
+                    -- Lookup carries two result constructors, but avoids
+                    -- an indirect dictionary call for every candidate.
+                    | op == "\0listLookup" = 8
                     | op `elem` ["map","foldr","enumFromTo","length"] = 30
                     | otherwise = 12
     charge _ = 1
@@ -322,11 +325,23 @@ optimizeModule prelude (TypeInfo env) ds core@(CoreModule binds cons) = do
             -- that disappears from the consumer's decision tree.
             tests = sum [4 + length ps | Clause [PCon _ ps] _ <- cs]
             original = Choice (24 + tests) (Match [input] rows)
-            choices = [Choice size out | (size,x) <- (0,input) : producer input [],
-                          Just out <- [unpack constructors rows x]]
+            choices = lookupCase input rows ++ [Choice size out | (size,x) <- (0,input) : producer input [],
+                           Just out <- [unpack constructors rows x]]
         in case cheapest (original:choices) of { Choice _ result -> result }
       Match xs cs -> Match (map (opt env) xs) (map (clause env) cs)
       _ -> e
+    -- A case that only inspects Nothing/Just can match the suffix starting
+    -- at the first hit instead. Never expose that list to a binding of the
+    -- whole Maybe. Keep all guards, nested patterns and fallback rows.
+    lookupCase (App (App (App (App (Var "\0listLookup") key) xs) _) _) rows =
+      [Choice 16 (Match [call "\0lookupSuffix" key xs] cs) | Just cs <- [mapM suffix rows]]
+      where
+        suffix (Clause [PCon "#Uhs.Base.Nothing" []] r) = Just (Clause [PCon "[]" []] r)
+        suffix (Clause [PCon "#Uhs.Base.Just" [p]] r) =
+          Just (Clause [PCon ":" [PCon "(,)" [PWild,p],PWild]] r)
+        suffix c@(Clause [PWild] _) = Just c
+        suffix _ = Nothing
+    lookupCase _ _ = []
     producer (App f x) args | atom x = producer f (x:args)
     producer (Var n@('\0':_)) args@(_:_) = case findName n templates of
       Just (ps,e,size) | length ps == length args -> [(size,replace (zip ps args) e)]
@@ -369,11 +384,13 @@ optimizeModule prelude (TypeInfo env) ds core@(CoreModule binds cons) = do
     -- testing the next list cell. An unequal bound keeps ordinary equality.
     fuse _ (App (Var "==") lit@(Lit (LString s))) xs = taken s lit xs
     fuse _ (App (Var "==") xs) lit@(Lit (LString s)) = taken s lit xs
-    -- Open only a short, literal list with the primitive Eq dictionary.
-    -- Reusing a variable preserves sharing and || retains the search order.
-    fuse _ (App (App (Var f) (Var "==")) key@(Var _)) xs
-      | Just name <- lookup f prelude, name == "elem" || name == "notElem" =
-        [if name == "elem" then test else App (Var "not") test | Just test <- [member 8 key xs]]
+    -- Search only with the exact primitive Eq dictionary. Supply the
+    -- module's Maybe constructors rather than assuming fixed runtime tags.
+    fuse _ (App (App (Var f) (Var "==")) key) xs | Just name <- lookup f prelude = case name of
+      "lookup" -> [call4 "\0listLookup" key xs (Var "#Uhs.Base.Nothing") (Var "#Uhs.Base.Just")]
+      "elem" -> [membership False key xs]
+      "notElem" -> [membership True key xs]
+      _ -> []
     -- Library foldl' takes a hidden Foldable conversion. Only the exact
     -- list dictionary may bypass it. The library and proved loops share
     -- the same bounded producer and scalar-step checks.
@@ -408,6 +425,11 @@ optimizeModule prelude (TypeInfo env) ds core@(CoreModule binds cons) = do
     taken s lit (App (App (Var f) (Lit (LInt n))) xs)
       | lookup f prelude == Just "take", n == length s = [call "\0prefixEq" xs lit]
     taken _ _ _ = []
+    -- Keep the original literal shortcut within the graph budget. Only a
+    -- shared variable may be mentioned by more than one comparison.
+    membership negative key xs = case key of
+      Var _ | Just test <- member 16 key xs -> if negative then App (Var "not") test else test
+      _ -> call (if negative then "\0listNotElem" else "\0listElem") key xs
     member _ _ (Var "[]") = Just (Var "False")
     member n key (App (App (Var ":") lit@(Lit (LString _))) xs) | n > 0 =
       fmap (call "||" (call "==" key lit)) (member (n-1) key xs)

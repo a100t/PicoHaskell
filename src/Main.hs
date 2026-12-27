@@ -192,7 +192,7 @@ loadUnit options@(Project roots _ _ noPrelude) active previous input src unit@(H
 preludeKeys :: Linked -> [(String,String)]
 preludeKeys (Linked _ _ _ interfaces _ _) =
   [(key,n) | Just (Interface items _) <- [lookup "Uhs.Base" interfaces],
-             Export 'v' n key _ _ <- items,n `elem` ["take","last","drop","foldl'","elem","notElem"]]
+             Export 'v' n key _ _ <- items,n `elem` ["take","last","drop","foldl'","elem","notElem","lookup"]]
 
 finishProgram :: Bool -> [(String,String)] -> Linked -> Either String Program
 finishProgram optimize prelude (Linked _ state env interfaces groups table) = do

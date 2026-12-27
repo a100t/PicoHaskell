@@ -601,6 +601,7 @@ enum {
   L_FOLD_FILTER, L_FOLD_MAP, L_SHOWN_LENGTH,
   L_FOLD_PACKED, L_FILTER_PACKED, L_SUM_PACKED, L_PRODUCT_PACKED, L_COUNT_PACKED,
   L_LIST_TAKE, L_LIST_DROP, L_LIST_LAST, L_LENGTH_TAKE,
+  L_LIST_LOOKUP, L_LOOKUP_SUFFIX, L_LIST_ELEM, L_LIST_NOT_ELEM,
 
   L_H_APPEND = 200, L_H_APPLY, L_H_MAP, L_H_FILTER, L_H_CONCAT,
   L_H_CONCATMAP, L_H_FOLDR, L_H_ENUMFROM, L_H_ENUMFROMTO,
@@ -723,6 +724,10 @@ UHS_STATIC_FUN(lengthTake, L_LENGTH_TAKE, 2, "lengthTake");
 UHS_STATIC_FUN(listTake, L_LIST_TAKE, 2, "listTake");
 UHS_STATIC_FUN(listDrop, L_LIST_DROP, 2, "listDrop");
 UHS_STATIC_FUN(listLast, L_LIST_LAST, 1, "listLast");
+UHS_STATIC_FUN(listLookup, L_LIST_LOOKUP, 4, "listLookup");
+UHS_STATIC_FUN(lookupSuffix, L_LOOKUP_SUFFIX, 2, "lookupSuffix");
+UHS_STATIC_FUN(listElem, L_LIST_ELEM, 2, "listElem");
+UHS_STATIC_FUN(listNotElem, L_LIST_NOT_ELEM, 2, "listNotElem");
 UHS_STATIC_FUN(foldFilter, L_FOLD_FILTER, 4, "foldFilter");
 UHS_STATIC_FUN(foldMap, L_FOLD_MAP, 4, "foldMap");
 UHS_STATIC_FUN(foldPacked, L_FOLD_PACKED, 4, "foldPacked");
@@ -1929,6 +1934,19 @@ compare_next:
   return result;
 }
 
+/* Follow one completed update, common on a second traversal. Never enter
+   a suspended tail. GC can shorten this path between counting and copying. */
+static W uhs_visible_tail(W xs) {
+  W tail = ((W *)xs)[2];
+  if (tail && UHS_ISPTR(tail) && uhs_info_at((W *)tail)->tag == TAG_IND)
+    return ((W *)tail)[1];
+  return tail;
+}
+
+static int uhs_visible_cons(W xs) {
+  return xs && UHS_ISPTR(xs) && uhs_info_at((W *)xs)->tag == 2;
+}
+
 static int uhs_equal(UhsRT *rt, W a, W b) {
   UhsRoot ra, rb;
   int result = 0;
@@ -1939,7 +1957,20 @@ static int uhs_equal(UhsRT *rt, W a, W b) {
     a = uhs_eval(rt, a);
     b = uhs_eval(rt, b);
     /* Even a shared Double can be NaN, including inside a shared list. */
-    if (a == b && UHS_ISIMM(a)) { result = 1; break; }
+    if (UHS_ISIMM(a) && UHS_ISIMM(b)) { result = a == b; break; }
+    if (uhs_visible_cons(a) && uhs_visible_cons(b)) {
+      /* Skip generic classification for runs of ready list cells. A lazy
+         head can move both cursors, so reload their tails only afterwards. */
+      do {
+        W ah = ((W *)a)[1], bh = ((W *)b)[1];
+        result = UHS_ISIMM(ah) && UHS_ISIMM(bh) ? ah == bh : uhs_equal(rt,ah,bh);
+        if (!result) break;
+        a = uhs_visible_tail(a);
+        b = uhs_visible_tail(b);
+      } while (uhs_visible_cons(a) && uhs_visible_cons(b));
+      if (!result) break;
+      continue;
+    }
     if (uhs_is_big(a) || uhs_is_big(b)) { result = uhs_z_compare(a,b) == 0; break; }
     if (uhs_is_text(a) && uhs_is_text(b)) { result = uhs_text_cmp(a,b) == 0; break; }
     if (uhs_is_int_value(a) && uhs_is_int_value(b)) {
@@ -1958,16 +1989,6 @@ static int uhs_equal(UhsRT *rt, W a, W b) {
     }
     if (ia->tag != ib->tag) { result = 0; break; }
     if (ia->tag == 3) { result = 1; break; }
-    if (ia->tag == 2 && ia->size == 2 && ib->size == 2) {
-      W ah = ((W *)a)[1], bh = ((W *)b)[1];
-      /* Immediates have unique representations. The recursive entry roots
-         its own arguments; reload both tails from our roots afterwards. */
-      result = UHS_ISIMM(ah) && UHS_ISIMM(bh) ? ah == bh : uhs_equal(rt,ah,bh);
-      if (!result) break;
-      a = ((W *)a)[2];
-      b = ((W *)b)[2];
-      continue;
-    }
     if (ia->size == ib->size && ia->tag <= UHS_MAX_CON_TAG) {
       result = 1;
       for (size_t i = 1; i <= ia->size && result; ++i)
@@ -1983,13 +2004,38 @@ static int uhs_equal(UhsRT *rt, W a, W b) {
 
 /* ---------------- lazy list implementations ---------------- */
 
-/* Follow one completed update, common on a second traversal. Never enter
-   a suspended tail. GC can shorten this path between counting and copying. */
-static W uhs_visible_tail(W xs) {
-  W tail = ((W *)xs)[2];
-  if (tail && UHS_ISPTR(tail) && uhs_info_at((W *)tail)->tag == TAG_IND)
-    return ((W *)tail)[1];
-  return tail;
+/* Search in source order. On an empty input even the key stays lazy.
+   Lookup matches the pair before comparing keys, and wraps the untouched
+   value of the first hit. Equality and pair evaluation may both collect. */
+static W uhs_list_search(UhsRT *rt, int label, W *argv) {
+  int boxed = label == L_LIST_LOOKUP, pairs = boxed || label == L_LOOKUP_SUFFIX;
+  W s[] = {argv[0],argv[1],0,boxed ? argv[2] : 0,boxed ? argv[3] : 0};
+  UhsFrame frame = {rt->frames,s,5};
+  rt->frames = &frame;
+  if (argv == rt->ar) rt->ar[1] = 0;
+  int found = 0;
+  for (;;) {
+    int tag = uhs_match_tag(rt,&s[1]);
+    if (tag == 3) break;
+    if (tag != 2) uhs_die("search: expected list");
+    s[2] = ((W *)s[1])[1];
+    if (pairs) {
+      int pair = uhs_match_tag(rt,&s[2]);
+      if (pair < 0 || pair > UHS_MAX_CON_TAG || uhs_info_at((W *)s[2])->size != 2)
+        uhs_die("lookup: expected pair");
+    }
+    W candidate = pairs ? ((W *)s[2])[1] : s[2];
+    found = UHS_ISIMM(s[0]) && UHS_ISIMM(candidate) ? s[0] == candidate : uhs_equal(rt,s[0],candidate);
+    if (found) break;
+    s[1] = uhs_visible_tail(s[1]);
+    s[2] = 0;
+  }
+  W result;
+  if (boxed) result = found ? uhs_apply(rt,s[4],((W *)s[2])[2]) : s[3];
+  else if (pairs) result = s[1];
+  else result = uhs_bool(label == L_LIST_ELEM ? found : !found);
+  rt->frames = frame.next;
+  return result;
 }
 
 /* The first cons is known. The limit bounds speculation even on a cycle.
@@ -3290,6 +3336,8 @@ static int32_t uhs_char_delta(int32_t c, const int32_t (*table)[4], size_t hi) {
 #define UHS_CHAR_DELTA(c,t) uhs_char_delta((c),(t),sizeof(t)/sizeof((t)[0]))
 
 static W uhs_runtime_invoke(UhsRT *rt, int label, W node, int argc, W *argv) {
+  if (label >= L_LIST_LOOKUP && label <= L_LIST_NOT_ELEM)
+    return uhs_list_search(rt,label,argv);
   W a = argc > 0 ? argv[0] : 0;
   W b = argc > 1 ? argv[1] : 0;
   W c = argc > 2 ? argv[2] : 0;

@@ -65,13 +65,13 @@ the embedded runtime sources for development.
 
 ### Verified on x86-64 Windows, MinGW GCC 16.1.0
 
-The previous-seed bootstrap and `./build verify` reproduced the 6,134,696-byte
+The previous-seed bootstrap and `./build verify` reproduced the 6,148,989-byte
 C seed. It passed `gcc -std=c99 -pedantic-errors -fsyntax-only bootstrap/uhs.c`.
 All 79 frontend/renamer/type/Core unit tests and both direct runtime and ABI
 tests passed. The C-built compiler passed 13 diagnostics, 82 optimized
 programs and 81 unoptimized programs under GC stress. Only `Fusion` is
 skipped without optimization: its largest range contains 2^64 elements.
-GHC 9.8.4 agreed with this seed on 172 parity cases under the matrix
+GHC 9.8.4 agreed with this seed on 173 parity cases under the matrix
 above and on the four Hackage probes under GC stress. The suite caught
 incorrect prefix-minus binding, broken left sections, lossy Double output,
 escaping and empty-list/tuple rendering errors, invalid entry types, invalid
@@ -92,7 +92,37 @@ literal `float2Double (double2Float 1.1)` GHC 9.8.4 printed `1.1` at -O2
 and `1.100000023841858` at -O0; UHS retained the single-precision rounding
 in both modes. The runtime-input version agrees across the tested builds.
 
-### Lazy list slices and bounded scans
+### List membership and association lookup
+
+For saturated library `elem`, `notElem` and `lookup` with primitive
+equality, `EGraph` can select a direct search. A case that inspects only
+`Nothing`, `Just` or a wildcard can match the suffix at the first hit,
+avoiding a temporary `Just`. Guards still run on that same hit. Escaping
+results use the module's `Maybe` constructors. Literal membership tests
+can expand up to 16 strings when the key is a shared variable. Rebuild
+the split runtime with `./build runtime` for the new entries.
+
+The runtime keeps the key, cursor and pair rooted across equality tests
+and skips repeated type checks on runs of visible list cells. `ListSearch`
+covers custom equality, duplicate keys, cyclic and partial inputs, lazy
+payloads, guard failures and NaN. The direct C test forces GC during key
+comparison and checks suffix identity. The GHC-built compiler reproduced
+the seed. Unmodified Koka 3.2.2 passed native, Node and diagnostic checks.
+
+`RouteLookup` at `z` fell from 184,551 to 152,156 cells and 4,556,912 to
+4,039,704 managed bytes. Across 12 rotating runs including startup, median
+times were 123.24 ms at `61e1eb8`, 65.11 ms here (both `-Os`) and 52.41 ms
+with GHC 9.8.4 `-O2`. `LogLevels` used 4,508,184 bytes in both UHS builds;
+medians were 65.43/58.26/44.82 ms. All builds agreed at `!`, `T` and `z`.
+
+On identical sources, instrumented self-emission allocated 4,647,087,312
+vs 4,608,964,760 bytes, and GC copied 5,268,410,976 vs 5,275,424,552 bytes.
+Three alternating release runs each gave medians of 57.444 vs 46.279 s
+and 246.4 vs 246.7 MiB peak. The time ranges overlapped substantially
+(50.497–72.174 vs 43.309–67.355 s). The compiler shrank from 4,738,048 to
+4,736,000 bytes.
+
+### Lazy list slices and bounded scans (`61e1eb8`)
 
 Optimized library `take`, `drop` and `last` keep their original arities
 and use runtime loops. `take` copies up to 16 visible cells per reservation,
