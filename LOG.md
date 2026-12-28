@@ -65,13 +65,13 @@ the embedded runtime sources for development.
 
 ### Verified on x86-64 Windows, MinGW GCC 16.1.0
 
-The previous-seed bootstrap and `./build verify` reproduced the 5,537,631-byte
+The previous-seed bootstrap and `./build verify` reproduced the 5,442,281-byte
 C seed. It passed `gcc -std=c99 -pedantic-errors -fsyntax-only bootstrap/uhs.c`.
 All 79 frontend/renamer/type/Core unit tests and both direct runtime and ABI
 tests passed. The C-built compiler passed 13 diagnostics, 82 optimized
 programs and 81 unoptimized programs under GC stress. Only `Fusion` is
 skipped without optimization: its largest range contains 2^64 elements.
-GHC 9.8.4 agreed with this seed on 177 parity cases under the matrix
+GHC 9.8.4 agreed with this seed on 178 parity cases under the matrix
 above and on the four Hackage probes under GC stress. The suite caught
 incorrect prefix-minus binding, broken left sections, lossy Double output,
 escaping and empty-list/tuple rendering errors, invalid entry types, invalid
@@ -92,7 +92,35 @@ literal `float2Double (double2Float 1.1)` GHC 9.8.4 printed `1.1` at -O2
 and `1.100000023841858` at -O0; UHS retained the single-precision rounding
 in both modes. The runtime-input version agrees across the tested builds.
 
-### Skip empty chunks in concat and concatMap
+### Fewer temporary roots at call and constructor sites
+
+`Emit.operand` separates work that needs a rooted temporary from the
+final operand read. Calls and packed constructors can read existing
+slots, static addresses, small integer literals and characters directly.
+Arguments that can allocate still finish before register stores, and
+`UHS_PACK` reads movable fields after allocation. `CallOperands` exercises
+mixed arguments, partial applications, tail calls and strict fields.
+The GHC-built compiler reproduced the seed. Unmodified Koka 3.2.2 passed
+the native, Node and diagnostic checks.
+
+Self-emission (`test/profile.py`, `src/Main.hs`, identical final sources).
+Release times and peak working sets are medians of three rotating runs;
+managed allocation is from separate `UHS_STATS` builds. Slots are summed
+static frame capacities, not the live stack size.
+
+| Compiler | Module bytes | Slots | Managed bytes | Seconds | Peak MiB | Executable bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `527b2b6` | 6,193,060 | 79,657 | 4,631,871,048 | 38.117 | 246.7 | 4,736,000 |
+| `10c1587` | 5,531,766 | 77,243 | 4,214,833,992 | 34.925 | 248.1 | 4,406,784 |
+| This version | 5,425,474 | 71,889 | 4,199,650,384 | 34.537 | 246.2 | 4,365,824 |
+
+Against `10c1587`, `Packets` used 36 vs 30 slots and `CommandTags` 117
+vs 105, with unchanged managed allocation. Twelve rotating runs at `z`
+including startup gave medians of 36.16/40.17/35.64 ms for `Packets`
+and 95.88/93.10/71.13 ms for `CommandTags` (old/new `-Os`, GHC `-O2`).
+All builds agreed at `!`, `T` and `z` for both workloads.
+
+### Skip empty chunks in concat and concatMap (`10c1587`)
 
 `uhs_flatten` handles both operations. The runtime enters one inner
 spine at a time, skips empty chunks in a loop and reuses a final chunk

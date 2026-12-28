@@ -210,7 +210,7 @@ W    uhs_apply_many(UhsRT *rt, W fn, int argc, int tail); /* args in ar */
 W    uhs_defer(UhsRT *rt, W fn, W x, W y); /* y == 0: unary */
 W    uhs_call_known(UhsRT *rt, W fn, int argc); /* saturated, args in ar */
 W    uhs_perform_io(UhsRT *rt, W action);
-W    uhs_builtin(const char *name); /* static builtin closure/value, 0 if unknown */
+W    uhs_builtin(const char *name); /* nonallocating static lookup, 0 if unknown */
 W    uhs_invoke(UhsRT *rt, int label, W node, int argc, W *argv);
 
 /* The slot belongs to the caller's frame. A tag survives collection;
@@ -380,9 +380,9 @@ static inline int uhs_force_cint(UhsRT *rt, W v) {
   return (int)x;
 }
 
-/* The emitter passes only frame slots for a known, fully lazy constructor.
-   Allocate first: a collection can rewrite every slot in the field list.
-   No calls are allowed between allocation and publication. */
+/* For a fully lazy constructor, read frame slots only after allocation:
+   a collection can rewrite them. Other fields are immediates or static
+   addresses. Only nonallocating builtin lookups may run before publication. */
 #define UHS_PACK(dst,id,...) do { \
   W *packed_ = (W *)uhs_alloc(rt,1 + d##id.size); \
   const W fields_[] = { __VA_ARGS__ }; \

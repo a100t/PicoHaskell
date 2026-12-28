@@ -599,6 +599,21 @@ emitClosureWithBindings env (lbl, LClosure _ _ captures params body) =
 emitExpr :: ModEnv -> [(String, Int)] -> LExpr -> EM (String, Int)
 emitExpr = emitIn False
 
+-- Split preparation from the final read. Existing frame slots, static
+-- addresses and immediate constants can be read at the use site. Everything
+-- that could allocate or enter user code must first produce a rooted slot.
+operand :: ModEnv -> [(String,Int)] -> LExpr -> EM (String,String)
+operand env bs (LVar n) = fmap ((,) "") (resolveName env bs n)
+operand env _ (LMakeClosure n []) = do
+  (lbl,closure) <- lookupClosure env n
+  if closureCaptureCount closure == 0 then pure ("","(W)&" ++ nodeName lbl)
+    else abort "backend: closure capture count mismatch"
+operand _ _ (LLit (LInt n)) | immediateInt n = pure ("","UHS_MKINT(" ++ cIntLiteral n ++ ")")
+operand _ _ (LLit (LChar c)) = pure ("","UHS_MKCHAR(" ++ show (fromEnum c) ++ ")")
+operand env bs e = do
+  (code,slot) <- emitExpr env bs e
+  pure (code,temp slot)
+
 -- Only the result of a let, match or strict binding inherits tail position.
 -- A tail application asks the runtime trampoline to perform the call.
 emitIn :: Bool -> ModEnv -> [(String, Int)] -> LExpr -> EM (String, Int)
@@ -619,15 +634,13 @@ emitIn tail env bindings expr = case expr of
   LDelay f args | Just lbl <- packed env f args -> emitPacked env bindings lbl args
   LDelay f args -> do
     result <- freshTemp
-    let operand (LVar n) = resolveName env bindings n
-        operand (LLit (LInt i)) = pure ("UHS_MKINT(" ++ cIntLiteral i ++ ")")
-        operand (LLit (LChar c)) = pure ("UHS_MKCHAR(" ++ show (fromEnum c) ++ ")")
-        operand _ = abort "backend: non-atomic deferred argument"
     fn <- resolveName env bindings f
-    values <- mapM operand args
-    let a = head values
-        b = case values of { [_,v] -> v; _ -> "0" }
-    pure ("  " ++ temp result ++ " = uhs_defer(rt," ++ fn ++ "," ++ a ++ "," ++ b ++ ");\n",result)
+    parts <- mapM (operand env bindings) args
+    let delay a b = pure ("  " ++ temp result ++ " = uhs_defer(rt," ++ fn ++ "," ++ a ++ "," ++ b ++ ");\n",result)
+    case parts of
+      [("",a)] -> delay a "0"
+      [("",a),("",b)] -> delay a b
+      _ -> abort "backend: invalid deferred arguments"
   LDispatch cases fallback -> do
     -- Compare entry IDs, not info addresses: dead thunk definitions may
     -- already have been pruned. No allocation between the guard and jump.
@@ -649,15 +662,14 @@ emitIn tail env bindings expr = case expr of
       let call = "uhs_apply_many(rt," ++ temp local ++ "," ++ show (length args) ++ (if tail then ",1)" else ",0)")
       pure (before ++ code ++ "  " ++ temp result ++ " = " ++ call ++ ";\n",result)
     Nothing -> do
-      (funCode, funTemp) <- emitExpr env bindings fun
-      (argCode, argTemp) <- emitExpr env bindings arg
+      (funCode, fn) <- operand env bindings fun
+      (argCode, x) <- operand env bindings arg
       let code = funCode ++ argCode
-      if tail then pure (code ++ "  rt->tail_fn = " ++ temp funTemp ++ ";\n"
-          ++ "  rt->tail_arg = " ++ temp argTemp ++ ";\n  rt->tail_call = 1;\n", 0)
+      if tail then pure (code ++ "  rt->tail_fn = " ++ fn ++ ";\n"
+          ++ "  rt->tail_arg = " ++ x ++ ";\n  rt->tail_call = 1;\n", 0)
       else do
         result <- freshTemp
-        pure (code ++ "  " ++ temp result ++ " = uhs_apply(rt, "
-          ++ temp funTemp ++ ", " ++ temp argTemp ++ ");\n", result)
+        pure (code ++ "  " ++ temp result ++ " = uhs_apply(rt, " ++ fn ++ ", " ++ x ++ ");\n", result)
   LMakeClosure name captures -> do
     result <- freshTemp
     (lbl, closure) <- lookupClosure env name
@@ -766,9 +778,9 @@ emitKnown tail env bs name args = emitRegistered tail env bs name args
 
 arguments :: ModEnv -> [(String,Int)] -> [LExpr] -> EM String
 arguments env bindings args = do
-  parts <- mapM (emitExpr env bindings) args
-  let stores = concat ["  rt->ar[" ++ show i ++ "] = " ++ temp t ++ ";\n"
-                      | (i, (_, t)) <- zip [0..] parts]
+  parts <- mapM (operand env bindings) args
+  let stores = concat ["  rt->ar[" ++ show i ++ "] = " ++ value ++ ";\n"
+                      | (i, (_, value)) <- zip [0..] parts]
   pure (concatMap fst parts ++ stores)
 
 indirect :: [(String,Int)] -> LExpr -> [LExpr] -> Maybe (LExpr,[LExpr])
@@ -790,9 +802,9 @@ packed env name args = case findName name (constructorTable env) of
 
 emitPacked :: ModEnv -> [(String,Int)] -> Int -> [LExpr] -> EM (String,Int)
 emitPacked env bs lbl args = do
-  parts <- mapM (emitExpr env bs) args
+  parts <- mapM (operand env bs) args
   result <- freshTemp
-  let fields = concat [',':temp slot | (_,slot) <- parts]
+  let fields = concat [',':value | (_,value) <- parts]
   pure (concatMap fst parts ++ "  UHS_PACK(" ++ show result ++ "," ++ show lbl ++ fields ++ ");\n",result)
 
 emitRegistered :: Bool -> ModEnv -> [(String,Int)] -> String -> [LExpr] -> EM (String,Int)
