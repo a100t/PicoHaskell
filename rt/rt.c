@@ -602,6 +602,7 @@ enum {
   L_FOLD_PACKED, L_FILTER_PACKED, L_SUM_PACKED, L_PRODUCT_PACKED, L_COUNT_PACKED,
   L_LIST_TAKE, L_LIST_DROP, L_LIST_LAST, L_LENGTH_TAKE,
   L_LIST_LOOKUP, L_LOOKUP_SUFFIX, L_LIST_ELEM, L_LIST_NOT_ELEM,
+  L_LIST_ANY, L_LIST_ALL, L_PACKED_ANY, L_PACKED_ALL,
 
   L_H_APPEND = 200, L_H_APPLY, L_H_MAP, L_H_FILTER, L_H_CONCAT,
   L_H_CONCATMAP, L_H_FOLDR, L_H_ENUMFROM, L_H_ENUMFROMTO,
@@ -728,6 +729,10 @@ UHS_STATIC_FUN(listLookup, L_LIST_LOOKUP, 4, "listLookup");
 UHS_STATIC_FUN(lookupSuffix, L_LOOKUP_SUFFIX, 2, "lookupSuffix");
 UHS_STATIC_FUN(listElem, L_LIST_ELEM, 2, "listElem");
 UHS_STATIC_FUN(listNotElem, L_LIST_NOT_ELEM, 2, "listNotElem");
+UHS_STATIC_FUN(listAny, L_LIST_ANY, 2, "listAny");
+UHS_STATIC_FUN(listAll, L_LIST_ALL, 2, "listAll");
+UHS_STATIC_FUN(packedAny, L_PACKED_ANY, 2, "packedAny");
+UHS_STATIC_FUN(packedAll, L_PACKED_ALL, 2, "packedAll");
 UHS_STATIC_FUN(foldFilter, L_FOLD_FILTER, 4, "foldFilter");
 UHS_STATIC_FUN(foldMap, L_FOLD_MAP, 4, "foldMap");
 UHS_STATIC_FUN(foldPacked, L_FOLD_PACKED, 4, "foldPacked");
@@ -2286,25 +2291,19 @@ static W uhs_b_foldr(UhsRT *rt, W f, W z, W xs) {
   return result;
 }
 
-static W uhs_b_andor(UhsRT *rt, W xs, int is_and) {
-  UhsRoot rx;
-  W result;
-  uhs_push_root(rt, &rx, &xs);
-  for (;;) {
-    UhsInfo *info;
-    xs = uhs_eval(rt, xs);
-    if (xs == 0 || UHS_ISIMM(xs)) uhs_die("and/or: expected list");
-    info = uhs_info_at((W *)xs);
-    if (info->tag == 3) { result = uhs_bool(is_and); break; }
-    if (info->tag != 2) uhs_die("and/or: expected list");
-    {
-      int value = uhs_expect_bool(rt, ((W *)xs)[1]);
-      if (value != is_and) { result = uhs_bool(value); break; }
-      xs = ((W *)xs)[2];
-    }
+/* Both slots belong to the caller's roots. Keep a packed owner live, or
+   advance the list cursor without entering either field of the cons. */
+static int uhs_next_input(UhsRT *rt, UhsPacked *input, W *cursor, W *item) {
+  if (input->p) {
+    *item = uhs_packed_next(input);
+    return *item != 0;
   }
-  uhs_pop_root(rt, &rx);
-  return result;
+  int tag = uhs_match_tag(rt,cursor);
+  if (tag == 3) return 0;
+  if (tag != 2) uhs_die("expected list");
+  *item = ((W *)*cursor)[1];
+  *cursor = ((W *)*cursor)[2];
+  return 1;
 }
 
 /* A strict update need not demand either operand. Keep the mapped item
@@ -2324,17 +2323,7 @@ static W uhs_fold_input(UhsRT *rt, W *argv, int label) {
   rt->frames = &frame;
   if (argv == rt->ar) rt->ar[3] = 0;
   if (label == L_FOLD_PACKED || label == L_FILTER_PACKED) input = uhs_packed_input(rt,&s[3]);
-  for (;;) {
-    if (input.p) {
-      s[4] = uhs_packed_next(&input);
-      if (!s[4]) break;
-    } else {
-      int tag = uhs_match_tag(rt,&s[3]);
-      if (tag == 3) break;
-      if (tag != 2) uhs_die("fold: expected list");
-      s[4] = ((W *)s[3])[1];
-      s[3] = ((W *)s[3])[2];
-    }
+  while (uhs_next_input(rt,&input,&s[3],&s[4])) {
     if (filter) {
       if (!uhs_expect_bool(rt,uhs_apply(rt,s[2],s[4]))) continue;
     }
@@ -3779,8 +3768,21 @@ static W uhs_runtime_invoke(UhsRT *rt, int label, W node, int argc, W *argv) {
     case L_FILTER: result = uhs_b_filter(rt, a, b); break;
     case L_CONCATMAP: result = uhs_b_concatmap(rt, a, b); break;
     case L_FOLDR: result = uhs_b_foldr(rt, a, b, c); break;
-    case L_ANDLIST: result = uhs_b_andor(rt, a, 1); break;
-    case L_ORLIST: result = uhs_b_andor(rt, a, 0); break;
+    case L_ANDLIST: case L_ORLIST: case L_LIST_ANY: case L_LIST_ALL:
+    case L_PACKED_ANY: case L_PACKED_ALL: {
+      int all = label == L_ANDLIST || label == L_LIST_ALL || label == L_PACKED_ALL;
+      UhsPacked input = {0};
+      if (argc == 1) { b = a; a = 0; }
+      if (argv == rt->ar) rt->ar[argc-1] = 0;
+      if (label == L_PACKED_ANY || label == L_PACKED_ALL) input = uhs_packed_input(rt,&b);
+      int value = all;
+      while (uhs_next_input(rt,&input,&b,&c)) {
+        value = uhs_expect_bool(rt,a ? uhs_apply(rt,a,c) : c);
+        if (value != all) break;
+      }
+      result = uhs_bool(value);
+      break;
+    }
     case L_FST:
     case L_SND:
       result = uhs_project(rt,a,label == L_FST ? "1" : "2");

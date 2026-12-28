@@ -102,9 +102,9 @@ price (Apply f x) = Choice (cost f + cost x + charge (extract f)) (App (extract 
     -- register arithmetic. An application spine pays the call charge once.
     charge (Var op) | take 6 op == "\0fold:" || op `elem` ["\0polyRange","\0periodicSum"] = 1
                     | op `elem` ["+","-","*","==","/=","<",">","<=",">=","&&","||"] = 1
-                    -- An identity map here is a direct list scan. Prefer it
-                    -- to the equally long library call with its local loop.
-                    | op == "\0foldMap" = 10
+                    -- Direct scans avoid the cost of a library loop or
+                    -- building a filtered list just to check for a match.
+                    | op `elem` ["\0foldMap","\0listAny","\0listAll"] = 10
                     -- Lookup carries two result constructors, but avoids
                     -- an indirect dictionary call for every candidate.
                     | op == "\0listLookup" = 8
@@ -446,6 +446,16 @@ optimizeModule prelude (TypeInfo env) ds core@(CoreModule binds cons) = do
     consumer (App (Var "\0countIf") p) (App (App (Var "concatMap") f) xs) = [App (call "\0flatCount" p f) xs]
     consumer (App (Var "\0countIf") p) xs = [call "\0countPacked" p x | x <- unpacked xs]
     consumer (App (Var "\0lengthTake") n) (App (App (Var "map") _) xs) = [call "\0lengthTake" n xs]
+    -- Only the identity Foldable conversion supplies a list here. The
+    -- scan tests one head at a time and stops before entering a skipped tail.
+    consumer (App (App (Var f) (Var "id")) p) xs
+      | Just name <- lookup f prelude, name == "any" || name == "all" =
+        [call (if name == "any" then "\0listAny" else "\0listAll") p xs]
+    consumer (Var "or") (App (App (Var "map") p) xs) = [call "\0listAny" p xs]
+    consumer (Var "and") (App (App (Var "map") p) xs) = [call "\0listAll" p xs]
+    consumer (Var "null") (App (App (Var "filter") p) xs) = [App (Var "not") (call "\0listAny" p xs)]
+    consumer (App (Var "\0listAny") p) xs = [call "\0packedAny" p x | x <- unpacked xs]
+    consumer (App (Var "\0listAll") p) xs = [call "\0packedAll" p x | x <- unpacked xs]
     consumer (Var f) (App (App (Var g) n) xs)
       | f == "length" && lookup g prelude == Just "take" = [call "\0lengthTake" n xs]
       | lookup f prelude == Just "last" && lookup g prelude == Just "take" = [call "\0lastTake" n xs]

@@ -65,13 +65,13 @@ the embedded runtime sources for development.
 
 ### Verified on x86-64 Windows, MinGW GCC 16.1.0
 
-The previous-seed bootstrap and `./build verify` reproduced the 5,537,531-byte
+The previous-seed bootstrap and `./build verify` reproduced the 5,542,065-byte
 C seed. It passed `gcc -std=c99 -pedantic-errors -fsyntax-only bootstrap/uhs.c`.
 All 79 frontend/renamer/type/Core unit tests and both direct runtime and ABI
 tests passed. The C-built compiler passed 13 diagnostics, 82 optimized
 programs and 81 unoptimized programs under GC stress. Only `Fusion` is
 skipped without optimization: its largest range contains 2^64 elements.
-GHC 9.8.4 agreed with this seed on 175 parity cases under the matrix
+GHC 9.8.4 agreed with this seed on 176 parity cases under the matrix
 above and on the four Hackage probes under GC stress. The suite caught
 incorrect prefix-minus binding, broken left sections, lossy Double output,
 escaping and empty-list/tuple rendering errors, invalid entry types, invalid
@@ -92,7 +92,27 @@ literal `float2Double (double2Float 1.1)` GHC 9.8.4 printed `1.1` at -O2
 and `1.100000023841858` at -O0; UHS retained the single-precision rounding
 in both modes. The runtime-input version agrees across the tested builds.
 
-### Character prefixes with lazy suffixes
+### Short-circuit predicate scans
+
+The graph can lower list `any` and `all`, `or` and `and` over a direct
+`map`, and `null` over a direct `filter` to a scan that stops on the
+first decisive item. Only the library IDs with the list conversion are
+eligible for the `Foldable` rule. The runtime shares the input cursor with
+strict folds, including packed bytes and Unicode text. `ShortScans` tests
+empty and infinite input, skipped exceptions, collecting predicates and
+fallbacks. Rebuild the split runtime for the new entries.
+
+`RowChecks` at `z` used 35,126,784 vs 3,392,104 managed bytes and 17 vs
+one collection. Twelve rotating runs including startup gave medians of
+195.13/91.93/37.68 ms (`fce3047`/new `-Os`, GHC `-O2`). `CommandTags`
+took 106.73/97.17/70.14 ms. All builds agreed at `!`, `T` and `z`.
+Self-emission on identical sources allocated 4,355,009,864 vs 4,309,271,472
+bytes; three alternating release runs per build gave medians of 35.158 vs
+33.540 s and 246.4 vs 244.2 MiB peak. Compiler size was 4,411,392 bytes.
+The GHC-built compiler reproduced the seed. Koka 3.2.2 built unmodified
+and passed native, Node and diagnostic checks.
+
+### Character prefixes with lazy suffixes (`fce3047`)
 
 `Emit` combines consecutive literal characters in a list pattern. For
 `'a':'b':rest` the rooted comparator returns the untouched suffix in a
