@@ -1028,22 +1028,27 @@ emitTest env bs = branch False
       (code,test) <- condition env bs e
       pure (code ++ "  if (" ++ (if sense then "" else "!") ++ test ++ ") goto " ++ cLabel label ++ ";\n")
 
+-- Match against the rooted slot, leaving it available for aliases and
+-- subsequent clauses. Only a proved take comparison can stop at a prefix.
+stringOrder :: Int -> String -> Bool -> String
+stringOrder slot text prefix =
+  let (kind,args) = stringData text
+  in "uhs_cmp_" ++ kind ++ "(rt," ++ temp slot ++ "," ++ args ++ (if prefix then ",1)" else ",0)")
+
 -- A literal fixes the other operand of a primitive comparison to String.
 -- Compare the dynamic list once; swap the sign test for a literal on the left.
 literalTest :: ModEnv -> [(String,Int)] -> String -> LExpr -> LExpr -> Maybe (EM (String,String))
 literalTest env bs op a b = case (a,b) of
-  (_,LLit (LString s)) | op == "\0prefixEq" -> Just (test a s False "==" ",1")
-  (_,LLit (LString s)) | primitive -> Just (test a s False cmp ",0")
-  (LLit (LString s),_) | primitive -> Just (test b s True cmp ",0")
+  (_,LLit (LString s)) | op == "\0prefixEq" || primitive -> Just (test a s False)
+  (LLit (LString s),_) | primitive -> Just (test b s True)
   _ -> Nothing
   where
     primitive = op `elem` ["==","/=","<",">","<=",">="]
-    cmp = if op == "/=" then "!=" else op
-    test value text left symbol mode = do
+    cmp = case op of { "/=" -> "!="; "\0prefixEq" -> "=="; _ -> op }
+    test value text left = do
       (code,slot) <- emitExpr env bs value
-      let (kind,args) = stringData text
-          order = "uhs_cmp_" ++ kind ++ "(rt," ++ temp slot ++ "," ++ args ++ mode ++ ")"
-      pure (code,"(" ++ (if left then "0" ++ symbol ++ order else order ++ symbol ++ "0") ++ ")")
+      let order = stringOrder slot text (op == "\0prefixEq")
+      pure (code,"(" ++ (if left then "0" ++ cmp ++ order else order ++ cmp ++ "0") ++ ")")
 
 condition :: ModEnv -> [(String,Int)] -> LExpr -> EM (String,String)
 condition env bs test = case test of
@@ -1099,22 +1104,17 @@ emitPattern env bindings input@(scrut,test) failure pat = case pat of
         ++ show (index + 1) ++ "];\n" ++ code ++ moreCode, bs'')
 
 literalCheck :: Int -> Int -> Literal -> String
-literalCheck scrut failure literal =
-  "  " ++ temp scrut ++ " = uhs_eval(rt, " ++ temp scrut ++ ");\n" ++ check
+literalCheck scrut failure literal = case literal of
+  LString text -> reject (stringOrder scrut text False ++ " != 0")
+  LInt value -> force ++ reject ("!uhs_is_int_value(" ++ x ++ ") || uhs_int_value("
+                  ++ x ++ ") != (int64_t)(" ++ cIntLiteral value ++ ")")
+  LChar value -> force ++ reject (x ++ " != UHS_MKCHAR(" ++ show (fromEnum value) ++ ")")
+  LDouble value -> force ++ reject ("UHS_ISIMM(" ++ x ++ ") || uhs_info_at((W *)" ++ x
+                     ++ ")->tag != TAG_DOUBLE || uhs_double_val(" ++ x ++ ") != " ++ value)
   where
-    check = case literal of
-      LInt value ->
-        "  if (!uhs_is_int_value(" ++ temp scrut ++ ") || uhs_int_value("
-          ++ temp scrut ++ ") != (int64_t)(" ++ cIntLiteral value ++ ")) goto "
-          ++ cLabel failure ++ ";\n"
-      LChar value -> simple ("UHS_MKCHAR(" ++ show (fromEnum value) ++ ")")
-      LDouble value ->
-        "  if (UHS_ISIMM(" ++ temp scrut ++ ") || uhs_info_at((W *)" ++ temp scrut
-          ++ ")->tag != TAG_DOUBLE || uhs_double_val(" ++ temp scrut ++ ") != "
-          ++ value ++ ") goto " ++ cLabel failure ++ ";\n"
-      LString _ -> error "string patterns must be desugared to character lists"
-    simple value = "  if (" ++ temp scrut ++ " != " ++ value ++ ") goto "
-      ++ cLabel failure ++ ";\n"
+    x = temp scrut
+    force = "  " ++ x ++ " = uhs_eval(rt, " ++ x ++ ");\n"
+    reject cond = "  if (" ++ cond ++ ") goto " ++ cLabel failure ++ ";\n"
 
 -- Runtime builtin registry names --------------------------------------------
 

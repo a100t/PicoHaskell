@@ -496,7 +496,9 @@ desugarPattern pat = case pat of
   A.PIntLit sp value -> fmap PLit (checkedInt sp value)
   A.PNegInt _ value -> pure (PLit (negativeInt value))
   A.PCharLit _ value -> pure (PLit (LChar value))
-  A.PStrLit _ value -> pure (stringPattern value)
+  -- A string pattern binds no fields. Keep it compact so even a long
+  -- literal needs just one comparison, in its original pattern position.
+  A.PStrLit _ value -> pure (PLit (LString value))
   A.PTuple sp pats -> do
     con <- tupleConstructor sp (length pats)
     pats' <- mapM desugarPattern pats
@@ -511,9 +513,6 @@ desugarPattern pat = case pat of
     source <- freshName "lazy"
     fmap (PDelayed source) (desugarPattern sub)
   A.PBang _ sub -> fmap PForce (desugarPattern sub)
-
-stringPattern :: String -> Pattern
-stringPattern chars = listPattern (map (PLit . LChar) chars)
 
 listPattern :: [Pattern] -> Pattern
 listPattern [] = PCon "[]" []

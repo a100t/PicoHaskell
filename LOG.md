@@ -65,13 +65,13 @@ the embedded runtime sources for development.
 
 ### Verified on x86-64 Windows, MinGW GCC 16.1.0
 
-The previous-seed bootstrap and `./build verify` reproduced the 6,148,989-byte
+The previous-seed bootstrap and `./build verify` reproduced the 5,533,313-byte
 C seed. It passed `gcc -std=c99 -pedantic-errors -fsyntax-only bootstrap/uhs.c`.
 All 79 frontend/renamer/type/Core unit tests and both direct runtime and ABI
 tests passed. The C-built compiler passed 13 diagnostics, 82 optimized
 programs and 81 unoptimized programs under GC stress. Only `Fusion` is
 skipped without optimization: its largest range contains 2^64 elements.
-GHC 9.8.4 agreed with this seed on 173 parity cases under the matrix
+GHC 9.8.4 agreed with this seed on 174 parity cases under the matrix
 above and on the four Hackage probes under GC stress. The suite caught
 incorrect prefix-minus binding, broken left sections, lossy Double output,
 escaping and empty-list/tuple rendering errors, invalid entry types, invalid
@@ -92,7 +92,31 @@ literal `float2Double (double2Float 1.1)` GHC 9.8.4 printed `1.1` at -O2
 and `1.100000023841858` at -O0; UHS retained the single-precision rounding
 in both modes. The runtime-input version agrees across the tested builds.
 
-### List membership and association lookup
+### Compact string patterns
+
+`Core` now keeps a quoted pattern as one `PLit (LString ...)`. `Emit`
+uses the same rooted comparison as a string equality test, at the point
+the pattern is reached. This avoids two frame slots and several generated
+statements per character. `StringPatterns` covers nested patterns, guards,
+aliases, Unicode, NULs and how far a failed match evaluates a lazy list.
+The GHC-built compiler reproduced the seed. Unmodified Koka 3.2.2 passed
+the native, Node and diagnostic checks.
+
+With identical sources, `527b2b6` vs this compiler emitted 6,157,720 vs
+5,522,772 module bytes. The largest frame fell from 106 to 76 slots. The
+compiler executable shrank from 4,736,000 to 4,402,688 bytes. Instrumented
+self-emission allocated 4,607,671,672 vs 4,340,241,904 bytes and copied
+5,276,025,336 vs 4,818,212,736 bytes. Three alternating release runs gave
+medians of 52.113 vs 52.629 s and 246.5 vs 243.8 MiB peak working set.
+
+`CommandTags` went from 44,678 to 29,726 module bytes and 39 to 12 slots
+in its largest frame. Twelve rotating runs at `z` including startup gave
+116.13/99.26/79.98 ms medians (old/new `-Os`, GHC 9.8.4 `-O2`). Both UHS
+builds allocated 17,920 bytes. `RouteLookup` emitted identical C; its
+94.35/87.82/72.43 ms medians illustrate timing variance. All builds
+agreed at `!`, `T` and `z` for both workloads.
+
+### List membership and association lookup (`527b2b6`)
 
 For saturated library `elem`, `notElem` and `lookup` with primitive
 equality, `EGraph` can select a direct search. A case that inspects only
