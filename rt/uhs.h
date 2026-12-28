@@ -188,6 +188,8 @@ W    uhs_prepend_string(UhsRT *rt, const char *s, W tail);
 W    uhs_prepend_chars(UhsRT *rt, const uint32_t *s, size_t count, W tail);
 int  uhs_cmp_string(UhsRT *rt, W xs, const char *s, int prefix);
 int  uhs_cmp_chars(UhsRT *rt, W xs, const uint32_t *s, size_t count, int prefix);
+/* Return the unevaluated suffix on success, or the non-value 0 on failure. */
+W    uhs_strip_chars(UhsRT *rt, W xs, const uint32_t *s, size_t count);
 W    uhs_bool(int value);
 W    uhs_mk_char(UhsRT *rt, uint32_t c);
 W    uhs_mk_double(UhsRT *rt, double d);

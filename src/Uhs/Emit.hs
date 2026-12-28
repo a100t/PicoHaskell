@@ -856,10 +856,13 @@ stringLiteral text rest = case stringData text of
 stringData :: String -> (String,String)
 stringData text
   | length text <= 2047 && all printable text = ("string","\"" ++ cEscape text ++ "\"")
-  | otherwise = ("chars","(const uint32_t[]){"
-    ++ concatMap (\c -> show (fromEnum c) ++ ",") text ++ "}, " ++ show (length text))
+  | otherwise = ("chars",charData text)
   where
     printable c = c == '\n' || c == '\t' || (c >= ' ' && c <= '~')
+
+charData :: String -> String
+charData text = "(const uint32_t[]){" ++ concatMap (\c -> show (fromEnum c) ++ ",") text
+                ++ "}, " ++ show (length text)
 
 cIntLiteral :: Int -> String
 cIntLiteral value
@@ -1085,6 +1088,9 @@ emitPattern env bindings input@(scrut,test) failure pat = case pat of
     pure ("  " ++ temp scrut ++ " = uhs_eval(rt, " ++ temp scrut ++ ");\n" ++ code,bs)
   PDelayed _ _ -> abort "backend: unresolved lazy pattern"
   PLit literal -> pure (literalCheck scrut failure literal, bindings)
+  -- A run of character constants binds no intermediate fields. Retain
+  -- the original scrutinee for aliases and for fallback after a guard.
+  PCon ":" [PLit (LChar a),PCon ":" [PLit (LChar b),rest]] -> run [b,a] rest
   PCon name subpats -> do
     (lbl, ConInfo _ tag arity _) <- lookupConstructor env name
     if length subpats /= arity
@@ -1094,6 +1100,13 @@ emitPattern env bindings input@(scrut,test) failure pat = case pat of
         (fieldsCode, bindings') <- emitFields bindings 0 subpats
         pure (check ++ fieldsCode, bindings')
   where
+    run cs (PCon ":" [PLit (LChar c),rest]) = run (c:cs) rest
+    run cs (PCon "[]" []) = pure (literalCheck scrut failure (LString (reverse cs)),bindings)
+    run cs rest = do
+      suffix <- freshTemp
+      (code,bs) <- emitPattern env bindings (matchInput suffix) failure rest
+      let strip = "  " ++ temp suffix ++ " = uhs_strip_chars(rt," ++ temp scrut ++ "," ++ charData (reverse cs) ++ ");\n"
+      pure (strip ++ "  if (!" ++ temp suffix ++ ") goto " ++ cLabel failure ++ ";\n" ++ code,bs)
     emitFields bs _ [] = pure ("", bs)
     emitFields bs index (PWild : rest) = emitFields bs (index + 1) rest
     emitFields bs index (sub : rest) = do

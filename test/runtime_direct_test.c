@@ -220,6 +220,17 @@ static void check_literal_order(UhsRT *rt) {
   W xs = uhs_mk_cons(rt,s[1],s[0]);
   rt->frames = frame.next;
   check(uhs_cmp_chars(rt,xs,text,3,0) == 0,"literal comparison across GC");
+  s[1] = 0; /* the unrooted slot may still refer to the old semispace */
+  s[0] = uhs_mk_cons(rt,UHS_MKCHAR(0),uhs_builtin("undefined"));
+  rt->frames = &frame;
+  s[1] = uhs_closure(rt,&i_gc_thunk);
+  s[1] = uhs_defer(rt,uhs_builtin("chr"),s[1],0);
+  xs = uhs_mk_cons(rt,s[1],s[0]);
+  W suffix = uhs_strip_chars(rt,xs,text,1);
+  check(suffix == s[0],"prefix lost the relocated suffix");
+  check(uhs_strip_chars(rt,suffix,text+1,1) == uhs_builtin("undefined"),"prefix touched the suffix");
+  check(!uhs_strip_chars(rt,suffix,text,1),"prefix mismatch returned a suffix");
+  rt->frames = frame.next;
   xs = uhs_mk_cons(rt,uhs_builtin("undefined"),uhs_builtin("undefined"));
   check(uhs_cmp_string(rt,xs,"",0) > 0,"empty literal entered a head");
   xs = uhs_mk_cons(rt,UHS_MKCHAR('a'),uhs_builtin("undefined"));

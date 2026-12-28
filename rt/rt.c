@@ -1852,19 +1852,20 @@ static int uhs_text_cmp(W a, W b) {
 }
 
 /* Compare a lazy String with stable literal data. Only a full comparison
-   needs the final spine test. Never enter the first excess head. */
-static int uhs_compare_units(UhsRT *rt, W xs, const void *s, size_t n, enum UhsUnits kind, int prefix) {
+   needs the final spine test. Leave the caller's private cursor at the
+   untouched suffix on a prefix match, even if a head moved it during GC. */
+static int uhs_compare_units(UhsRT *rt, W *xs, const void *s, size_t n, enum UhsUnits kind, int prefix) {
   UhsRoot root;
   int order;
-  uhs_push_root(rt,&root,&xs);
+  uhs_push_root(rt,&root,xs);
   for (size_t i = 0;; ++i) {
     if (prefix && i == n) { order = 0; break; }
-    int tag = uhs_match_tag(rt,&xs);
+    int tag = uhs_match_tag(rt,xs);
     if (tag == 3) { order = i == n ? 0 : -1; break; }
     if (tag != 2) uhs_die("comparison: expected String");
     if (i == n) { order = 1; break; }
-    W head = ((W *)xs)[1];
-    xs = ((W *)xs)[2]; /* keep the tail rooted while entering the head */
+    W head = ((W *)*xs)[1];
+    *xs = ((W *)*xs)[2];
     uint32_t x = (head & 3) == 3 ? UHS_CHARVAL(head) : uhs_expect_char(rt,head);
     uint32_t y = kind == UHS_SCALARS ? ((const uint32_t *)s)[i] : ((const unsigned char *)s)[i];
     if (x != y) { order = x < y ? -1 : 1; break; }
@@ -1874,11 +1875,15 @@ static int uhs_compare_units(UhsRT *rt, W xs, const void *s, size_t n, enum UhsU
 }
 
 int uhs_cmp_string(UhsRT *rt, W xs, const char *s, int prefix) {
-  return uhs_compare_units(rt,xs,s,strlen(s),UHS_OCTETS,prefix);
+  return uhs_compare_units(rt,&xs,s,strlen(s),UHS_OCTETS,prefix);
 }
 
 int uhs_cmp_chars(UhsRT *rt, W xs, const uint32_t *s, size_t count, int prefix) {
-  return uhs_compare_units(rt,xs,s,count,UHS_SCALARS,prefix);
+  return uhs_compare_units(rt,&xs,s,count,UHS_SCALARS,prefix);
+}
+
+W uhs_strip_chars(UhsRT *rt, W xs, const uint32_t *s, size_t count) {
+  return uhs_compare_units(rt,&xs,s,count,UHS_SCALARS,1) == 0 ? xs : 0;
 }
 
 static int uhs_compare(UhsRT *rt, W a, W b) {
