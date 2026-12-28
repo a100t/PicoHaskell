@@ -65,13 +65,13 @@ the embedded runtime sources for development.
 
 ### Verified on x86-64 Windows, MinGW GCC 16.1.0
 
-The previous-seed bootstrap and `./build verify` reproduced the 5,442,281-byte
+The previous-seed bootstrap and `./build verify` reproduced the 5,168,815-byte
 C seed. It passed `gcc -std=c99 -pedantic-errors -fsyntax-only bootstrap/uhs.c`.
 All 79 frontend/renamer/type/Core unit tests and both direct runtime and ABI
 tests passed. The C-built compiler passed 13 diagnostics, 82 optimized
 programs and 81 unoptimized programs under GC stress. Only `Fusion` is
 skipped without optimization: its largest range contains 2^64 elements.
-GHC 9.8.4 agreed with this seed on 178 parity cases under the matrix
+GHC 9.8.4 agreed with this seed on 179 parity cases under the matrix
 above and on the four Hackage probes under GC stress. The suite caught
 incorrect prefix-minus binding, broken left sections, lossy Double output,
 escaping and empty-list/tuple rendering errors, invalid entry types, invalid
@@ -92,7 +92,50 @@ literal `float2Double (double2Float 1.1)` GHC 9.8.4 printed `1.1` at -O2
 and `1.100000023841858` at -O0; UHS retained the single-precision rounding
 in both modes. The runtime-input version agrees across the tested builds.
 
-### Fewer temporary roots at call and constructor sites
+### Direct returns and shared branch destinations
+
+`Emit` passes the destination through nested matches, lets and strict
+bindings. A successful arm returns an existing root or writes directly
+to slot zero for a new result. A match used as an operand can instead
+reserve a single join slot before its scrutinees. Guard trials inspect
+the wrapper before committing the payload; failure continues at the next
+row. Tail jumps end the arm immediately. `BranchExits` exercises these
+paths with captured recursion, exceptions, shared lists and partial
+applications. The GHC-built compiler reproduced the seed. Unmodified
+Koka 3.2.2 passed the native, Node and diagnostic checks.
+
+Self-emission on identical final sources (`test/profile.py`, `src/Main.hs`,
+13,274 entries). Slots are summed static frame capacities. Allocation
+comes from separate `UHS_STATS` builds that emitted the same modules.
+
+| Compiler | Module bytes | Slots (max) | Managed bytes | Peak MiB | Executable bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `7d97f2b` | 5,427,076 | 71,816 (76) | 4,208,515,768 | 245.3 | 4,365,824 |
+| This version | 5,125,650 | 62,296 (75) | 4,174,076,664 | 244.1 | 4,346,368 |
+
+Collections fell from 221 to 220 and copied bytes from 4,727,281,600 to
+4,663,379,312; reservations rose from 120,347,061 to 120,430,795. Three
+alternating release runs per build gave median times of 68.645 vs 57.911 s
+and the median peaks above. Individual pairs took 72.724/85.335,
+68.645/57.911 and 50.763/51.870 s. Host load varied too much to infer a
+speedup from the medians.
+
+Twelve rotating runs at `z` including startup (ms, medians). Both UHS
+versions used the same split runtime and `-Os`. All three builds agreed
+at `!`, `T` and `z`. Managed allocation at `z` was identical across UHS
+versions for each workload.
+
+| Workload | Slots old/new | `7d97f2b` | This version | GHC `-O2` |
+| --- | ---: | ---: | ---: | ---: |
+| `Packets` | 30/27 | 47.16 | 52.73 | 53.18 |
+| `CommandTags` | 105/88 | 154.82 | 140.98 | 135.10 |
+| `Threshold` | 46/42 | 189.34 | 235.14 | 190.70 |
+
+The two slower workloads remained slower in a separate 20-run alternating
+UHS comparison, though by less: 46.21/46.86 ms for `Packets` and
+91.78/96.01 ms for `Threshold`.
+
+### Fewer temporary roots at call and constructor sites (`7d97f2b`)
 
 `Emit.operand` separates work that needs a rooted temporary from the
 final operand read. Calls and packed constructors can read existing

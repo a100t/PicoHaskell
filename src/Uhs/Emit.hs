@@ -22,23 +22,24 @@ constructorTable (ModEnv _ xs) = xs
 
 -- Entry-local state ----------------------------------------------------------
 
-data ES = ES Int Int (Names (Int,LClosure))
+-- Next temporary and label, closure table, and whether a back edge was emitted.
+data ES = ES Int Int (Names (Int,LClosure)) Bool
 type EM a = Pass ES a
 
 freshTemp :: EM Int
-freshTemp = Pass (\(ES n l cs) -> Right (n, ES (n + 1) l cs))
+freshTemp = Pass (\(ES n l cs loop) -> Right (n, ES (n + 1) l cs loop))
 
 freshLabel :: EM Int
-freshLabel = Pass (\(ES n l cs) -> Right (l, ES n (l + 1) cs))
+freshLabel = Pass (\(ES n l cs loop) -> Right (l, ES n (l + 1) cs loop))
 
 -- The first block must consume its temporaries before control can enter
--- the second. Retain the maximum frame size, but allocate labels in order.
+-- the second. Only slot allocation resets; labels and back edges accumulate.
 -- Scrutinees, join slots and outer captures live below the common base.
 disjoint :: EM a -> EM b -> EM (a,b)
-disjoint left right = Pass (\start@(ES base _ cs) -> do
-  (a,ES high label _) <- runPass left start
-  (b,ES high' end _) <- runPass right (ES base label cs)
-  pure ((a,b),ES (max high high') end cs))
+disjoint left right = Pass (\start@(ES base _ cs _) -> do
+  (a,ES high label _ loop) <- runPass left start
+  (b,ES high' end _ loop') <- runPass right (ES base label cs loop)
+  pure ((a,b),ES (max high high') end cs loop'))
 
 temp :: Int -> String
 temp n = "t[" ++ show n ++ "]"
@@ -259,10 +260,16 @@ emitInvoke closureLabels constructorLabels = unlines
 
 -- Entry prologues/epilogues --------------------------------------------------
 
-makeEntry :: Int -> Int -> Int -> Int -> Int -> String -> String
-makeEntry lbl caps args slots result body =
+makeEntry :: Int -> Int -> Int -> Int -> String -> String
+makeEntry lbl caps args slots body =
   "UHS_ENTRY(" ++ show lbl ++ ") {\n  UHS_FRAME(" ++ show slots ++ "," ++ show caps ++ "," ++ show args ++ ");\n"
-  ++ body ++ "  UHS_RETURN(" ++ show result ++ ");\n}\n"
+  ++ body ++ "}\n"
+
+returnSlot :: Int -> String
+returnSlot slot = "  UHS_RETURN(" ++ show slot ++ ");\n"
+
+recurLabel :: Bool -> String
+recurLabel loop = if loop then "recur: ;\n" else ""
 
 emitClosure :: ModEnv -> (Int, LClosure) -> Either String String
 emitClosure _ (lbl,LClosure _ LFun [] params (LForeign symbol args result)) =
@@ -271,12 +278,12 @@ emitClosure _ (lbl,LClosure _ LFun [] params (LForeign symbol args result)) =
       prototype = if null args then "void" else comma (map ctype args)
       decl = "extern " ++ ctype result ++ " " ++ symbol ++ "(" ++ prototype ++ ");\n"
       call = symbol ++ "(" ++ comma ["arg" ++ show i | (i,_) <- slots] ++ ")"
-      finish = case result of
+      store = case result of
         NativeUnit -> call ++ "; t[0] = uhs_builtin_unit();\n"
         NativeInt -> "t[0] = uhs_mk_int(rt," ++ call ++ ");\n"
         NativeDouble -> "t[0] = uhs_mk_double(rt," ++ call ++ ");\n"
         NativeString -> "t[0] = uhs_copy_cstring(rt," ++ call ++ ");\n"
-  in Right (decl ++ makeEntry lbl 0 count (count+1) 0 (concatMap load slots ++ finish))
+  in Right (decl ++ makeEntry lbl 0 count (count+1) (concatMap load slots ++ store ++ returnSlot 0))
   where
     ctype NativeUnit = "void"
     ctype NativeString = "const char *"
@@ -296,7 +303,7 @@ emitClosure _ (lbl,LClosure _ LFun [] params (LKernel kinds code)) =
       load (i,d) = (if d then "double" else "uint64_t") ++ " v" ++ show i ++ " = "
         ++ (if d then "uhs_force_double" else "uhs_force_bits") ++ "(rt," ++ temp (i+1) ++ ");\n"
       body = concatMap load kinds ++ "for (;;) {\n" ++ code ++ "}\n"
-  in Right (makeEntry lbl 0 count (count+1) 0 body)
+  in Right (makeEntry lbl 0 count (count+1) (body ++ returnSlot 0))
 emitClosure env (lbl,LClosure _ LFun caps params (LWorker predicate body fallback)) =
   emitWorker env lbl caps params [] predicate body fallback
 emitClosure env (lbl,LClosure _ LFun [] params (LDynamic slots body fallback)) =
@@ -337,9 +344,9 @@ workerSignature lbl n = "static uint64_t k" ++ show lbl ++ "(UhsRT *rt"
   ++ concat [",uint64_t x" ++ show i | i <- [1..n]] ++ ")"
 
 emitWorker :: ModEnv -> Int -> [String] -> [String] -> [(Int,Int)] -> Bool -> IntBody -> Maybe LExpr -> Either String String
-emitWorker env lbl caps params callbacks predicate body fallback = case runPass (workerCode reduction body) (ES (1 + slots body) 1 (closureTable env)) of
+emitWorker env lbl caps params callbacks predicate body fallback = case runPass (workerCode reduction body) (ES (1 + slots body) 1 (closureTable env) False) of
   Left err -> Left err
-  Right (code, ES count labels _) ->
+  Right (code, ES count labels _ _) ->
     let vars = [1..n]
         worker = unlines
           [ workerSignature lbl n ++ " {"
@@ -367,19 +374,19 @@ emitWorker env lbl caps params callbacks predicate body fallback = case runPass 
                 else "uhs_mk_int(rt,uhs_bits_to_i64(" ++ call ++ "))"
         entry = load ++ "t[0] = " ++ boxed ++ ";\n"
     in case fallback of
-      Nothing -> Right (worker ++ makeEntry lbl 0 n (n+1) 0 entry)
+      Nothing -> Right (worker ++ makeEntry lbl 0 n (n+1) (entry ++ returnSlot 0))
       Just lazy -> do
         -- Do not enter a thunk to find out if the scalar version applies.
         -- A tail jump can retry the test after a lazy first iteration.
         let bindings = zip (caps ++ params) [1..]
-        ((slow,result), ES slots _ _) <- runPass (emitIn True env bindings lazy) (ES (length bindings+1) 0 (closureTable env))
+        (slow, ES slots _ _ loop) <- runPass (emitTo Return env bindings lazy) (ES (length bindings+1) 0 (closureTable env) False)
         let targets = concat ["unsigned a" ++ show i ++ " = scalar_id(" ++ input i ++ "," ++ show k ++ ");\n" |
                               (i,k) <- callbacks]
             ready i = case lookup i callbacks of
               Just _ -> "a" ++ show i ++ " && "
               Nothing -> "uhs_ready_int(" ++ input i ++ ") && "
-            fast = "recur: ;\n" ++ targets ++ "if (" ++ concatMap ready vars ++ "1) {\n" ++ entry ++ "UHS_RETURN(0);\n}\n"
-        Right (worker ++ makeEntry lbl (length caps) n slots result (fast ++ slow))
+            fast = recurLabel loop ++ targets ++ "if (" ++ concatMap ready vars ++ "1) {\n" ++ entry ++ returnSlot 0 ++ "}\n"
+        Right (worker ++ makeEntry lbl (length caps) n slots (fast ++ slow))
   where
     n = length params
     reduction = if linearReduction "+" body then "+" else if linearReduction "*" body then "*" else ""
@@ -469,7 +476,7 @@ workerValue term = case term of
       pure ("","scalar" ++ show (length args) ++ "(rt," ++ workerSlot i ++ concat [',':x | (_,x) <- values] ++ ")")
       else abort "backend: non-scalar callback argument"
   KDirect name args -> do
-    cs <- inspect (\(ES _ _ entries) -> entries)
+    cs <- inspect (\(ES _ _ entries _) -> entries)
     values <- mapM workerValue args
     case findName name cs of
       -- A strict callee with a path-dependent entry order can have a lazy
@@ -576,28 +583,50 @@ checkedCode arity body = do
 -- makes the indices match makeEntry's node/capture/argument layout.
 emitClosureWithBindings :: ModEnv -> (Int, LClosure) -> Either String String
 emitClosureWithBindings env (lbl, LClosure _ _ captures params body) =
-  case runPass compile (ES firstFree 0 (closureTable env)) of
+  case runPass compile (ES firstFree 0 (closureTable env) False) of
     Left err -> Left err
-    Right ((code, result), ES tempCount _ _) ->
-      Right (makeEntry lbl (length captures) (length params) tempCount result code)
+    Right ((fast,code), ES tempCount _ _ loop) ->
+      Right (makeEntry lbl (length captures) (length params) tempCount (fast ++ recurLabel loop ++ code))
   where
     compile = case body of
       LChecked worker fallback -> do
-        fast <- case runPass (checkedCode (length params) worker) (ES 0 0 Vacant) of
+        fast <- case runPass (checkedCode (length params) worker) (ES 0 0 Vacant False) of
           Left err -> abort err
           Right (text,_) -> pure text
-        (code,res) <- emitIn True env bindings fallback
-        pure (fast ++ "recur: ;\n" ++ code,res)
-      _ -> do
-        (code,res) <- emitIn True env bindings body
-        pure ("recur: ;\n" ++ code,res)
+        code <- emitTo Return env bindings fallback
+        pure (fast,code)
+      _ -> fmap ((,) "") (emitTo Return env bindings body)
     bindings = zip (captures ++ params) [1..]
     firstFree = 1 + length captures + length params
 
 -- Expression emission --------------------------------------------------------
 
+-- Only a match used as an operand needs a new result slot and join.
+-- Nested alternatives inherit the same destination through lets and seq.
+data Exit = Return | Join Int Int
+
+-- Slot zero is reserved by UHS_FRAME. A join slot is allocated before
+-- the scrutinees, so neither destination can alias an operand slot.
+resultSlot :: Maybe Exit -> EM Int
+resultSlot Nothing = freshTemp
+resultSlot (Just Return) = pure 0
+resultSlot (Just (Join result _)) = pure result
+
+tailPosition :: Maybe Exit -> Bool
+tailPosition (Just Return) = True
+tailPosition _ = False
+
+finish :: Exit -> Int -> String
+finish Return slot = returnSlot slot
+finish (Join result done) slot =
+  let copy = if result == slot then "" else temp result ++ " = " ++ temp slot ++ "; "
+  in "  " ++ copy ++ "goto " ++ cLabel done ++ ";\n"
+
 emitExpr :: ModEnv -> [(String, Int)] -> LExpr -> EM (String, Int)
-emitExpr = emitIn False
+emitExpr = emitIn Nothing
+
+emitTo :: Exit -> ModEnv -> [(String,Int)] -> LExpr -> EM String
+emitTo exit env bs e = fmap fst (emitIn (Just exit) env bs e)
 
 -- Split preparation from the final read. Existing frame slots, static
 -- addresses and immediate constants can be read at the use site. Everything
@@ -614,33 +643,26 @@ operand env bs e = do
   (code,slot) <- emitExpr env bs e
   pure (code,temp slot)
 
--- Only the result of a let, match or strict binding inherits tail position.
--- A tail application asks the runtime trampoline to perform the call.
-emitIn :: Bool -> ModEnv -> [(String, Int)] -> LExpr -> EM (String, Int)
-emitIn tail env bindings expr = case expr of
-  LVar name -> case lookup name bindings of
-    Just i -> pure ("", i)
-    Nothing -> do
-      result <- freshTemp
-      value <- resolveName env bindings name
-      pure ("  " ++ temp result ++ " = " ++ value ++ ";\n", result)
-  LLit literal -> do
-    result <- freshTemp
-    pure (emitLiteral result literal, result)
-  LProject root path -> do
-    value <- resolveName env bindings root
-    result <- freshTemp
-    pure ("  " ++ temp result ++ " = uhs_project(rt," ++ value ++ ",\"" ++ path ++ "\");\n",result)
-  LDelay f args | Just lbl <- packed env f args -> emitPacked env bindings lbl args
-  LDelay f args -> do
-    result <- freshTemp
-    fn <- resolveName env bindings f
-    parts <- mapM (operand env bindings) args
-    let delay a b = pure ("  " ++ temp result ++ " = uhs_defer(rt," ++ fn ++ "," ++ a ++ "," ++ b ++ ");\n",result)
-    case parts of
-      [("",a)] -> delay a "0"
-      [("",a),("",b)] -> delay a b
-      _ -> abort "backend: invalid deferred arguments"
+-- Nothing requests a rooted value. With an exit, all successful paths
+-- transfer control and the caller needs only the code.
+emitIn :: Maybe Exit -> ModEnv -> [(String, Int)] -> LExpr -> EM (String, Int)
+emitIn dest env bindings expr = case expr of
+  LLet binds body -> emitLet dest env bindings binds body
+  LStrict n value body -> do
+    (before,slot) <- emitExpr env bindings value
+    (after,result) <- emitIn dest env ((n,slot):bindings) body
+    let force = case value of
+          LScalar _ _ -> ""
+          LLit _ -> ""
+          _ -> "  " ++ temp slot ++ " = uhs_eval(rt, " ++ temp slot ++ ");\n"
+    pure (before ++ force ++ after,result)
+  LMatch scruts clauses -> emitMatch dest env bindings scruts clauses
+  LRecur first args | tailPosition dest -> do
+    -- The jump itself terminates the branch; never emit a result copy.
+    code <- arguments env bindings args
+    modify (\(ES n l cs _) -> ES n l cs True)
+    pure (code ++ "  UHS_RECUR(" ++ show first ++ "," ++ show (length args) ++ ");\n",0)
+  LRecur _ _ -> abort "backend: recursive jump outside tail position"
   LDispatch cases fallback -> do
     -- Compare entry IDs, not info addresses: dead thunk definitions may
     -- already have been pruned. No allocation between the guard and jump.
@@ -650,28 +672,60 @@ emitIn tail env bindings expr = case expr of
           pure ("  case " ++ show tag ++ ": rt->ar[0]=p[1]; rt->ar[1]=p[2]; rt->tail_fn=(W)&"
             ++ nodeName target ++ "; rt->tail_call=2; UHS_RETURN(0);\n")
     branches <- mapM branch cases
-    (code,result) <- emitIn tail env bindings fallback
+    (code,result) <- emitIn dest env bindings fallback
     pure ("  W *p=(W *)t[1]; if (UHS_ISPTR(t[1]) && uhs_info_at(p)->tag==TAG_THUNK) switch (uhs_info_at(p)->entry) {\n"
       ++ concat branches ++ "  }\n" ++ code,result)
+  _ -> do
+    (code,slot) <- emitValue dest env bindings expr
+    case dest of
+      Nothing -> pure (code,slot)
+      Just exit -> pure (code ++ finish exit slot,slot)
+
+-- A tail application asks the runtime trampoline to perform the call.
+emitValue :: Maybe Exit -> ModEnv -> [(String, Int)] -> LExpr -> EM (String, Int)
+emitValue dest env bindings expr = case expr of
+  LVar name -> case lookup name bindings of
+    Just i -> pure ("", i)
+    Nothing -> do
+      result <- resultSlot dest
+      value <- resolveName env bindings name
+      pure ("  " ++ temp result ++ " = " ++ value ++ ";\n", result)
+  LLit literal -> do
+    result <- resultSlot dest
+    pure (emitLiteral result literal, result)
+  LProject root path -> do
+    value <- resolveName env bindings root
+    result <- resultSlot dest
+    pure ("  " ++ temp result ++ " = uhs_project(rt," ++ value ++ ",\"" ++ path ++ "\");\n",result)
+  LDelay f args | Just lbl <- packed env f args -> emitPacked dest env bindings lbl args
+  LDelay f args -> do
+    result <- resultSlot dest
+    fn <- resolveName env bindings f
+    parts <- mapM (operand env bindings) args
+    let delay a b = pure ("  " ++ temp result ++ " = uhs_defer(rt," ++ fn ++ "," ++ a ++ "," ++ b ++ ");\n",result)
+    case parts of
+      [("",a)] -> delay a "0"
+      [("",a),("",b)] -> delay a b
+      _ -> abort "backend: invalid deferred arguments"
   LApp fun arg -> case saturated env bindings expr [] of
-    Just (name,args) -> emitKnown tail env bindings name args
+    Just (name,args) -> emitKnown dest env bindings name args
     Nothing | Just (target,args) <- indirect bindings expr [] -> do
       (before,local) <- emitExpr env bindings target
       code <- arguments env bindings args
-      result <- freshTemp
-      let call = "uhs_apply_many(rt," ++ temp local ++ "," ++ show (length args) ++ (if tail then ",1)" else ",0)")
+      result <- resultSlot dest
+      let call = "uhs_apply_many(rt," ++ temp local ++ "," ++ show (length args) ++ (if tailPosition dest then ",1)" else ",0)")
       pure (before ++ code ++ "  " ++ temp result ++ " = " ++ call ++ ";\n",result)
     Nothing -> do
       (funCode, fn) <- operand env bindings fun
       (argCode, x) <- operand env bindings arg
       let code = funCode ++ argCode
-      if tail then pure (code ++ "  rt->tail_fn = " ++ fn ++ ";\n"
+      if tailPosition dest then pure (code ++ "  rt->tail_fn = " ++ fn ++ ";\n"
           ++ "  rt->tail_arg = " ++ x ++ ";\n  rt->tail_call = 1;\n", 0)
       else do
-        result <- freshTemp
+        result <- resultSlot dest
         pure (code ++ "  " ++ temp result ++ " = uhs_apply(rt, " ++ fn ++ ", " ++ x ++ ");\n", result)
   LMakeClosure name captures -> do
-    result <- freshTemp
+    result <- resultSlot dest
     (lbl, closure) <- lookupClosure env name
     if length captures /= closureCaptureCount closure
       then abort "backend: closure capture count mismatch"
@@ -680,63 +734,49 @@ emitIn tail env bindings expr = case expr of
         else do
           values <- mapM (resolveName env bindings) captures
           pure (allocClosure result lbl ++ storeFields result values, result)
-  LLet binds body -> emitLet tail env bindings binds body
-  LStrict n value body -> do
-    (before,slot) <- emitExpr env bindings value
-    (after,result) <- emitIn tail env ((n,slot):bindings) body
-    let force = case value of
-          LScalar _ _ -> ""
-          LLit _ -> ""
-          _ -> "  " ++ temp slot ++ " = uhs_eval(rt, " ++ temp slot ++ ");\n"
-    pure (before ++ force ++ after,result)
   LScalar names tree -> do
-    result <- freshTemp
+    result <- resultSlot dest
     values <- mapM (resolveName env bindings) names
     (_,expression) <- workerValue tree
     let load (i,v) = "  " ++ workerSlot i ++ "=uhs_force_bits(rt," ++ v ++ ");\n"
     pure ("{ uint64_t v[" ++ show (max 1 (length names)) ++ "];\n"
       ++ concatMap load (zip [0..] values) ++ "  " ++ temp result
       ++ "=uhs_mk_int(rt,uhs_bits_to_i64(" ++ expression ++ ")); }\n",result)
-  LRecur first args -> do
-    -- Arguments are evaluated into rooted slots before any overwrite.
-    -- Dead locals must not keep the previous iteration's graph alive.
-    code <- arguments env bindings args
-    pure (code ++ "  UHS_RECUR(" ++ show first ++ "," ++ show (length args) ++ ");\n",0)
   LWorker _ _ _ -> abort "backend: nested scalar worker"
   LDynamic _ _ _ -> abort "backend: nested callback worker"
   LChecked _ _ -> abort "backend: nested checked worker"
   LKernel _ _ -> abort "backend: nested scalar kernel"
   LForeign _ _ _ -> abort "backend: nested foreign entry"
-  LMatch scruts clauses -> emitMatch tail env bindings scruts clauses
+  _ -> abort "backend: control flow in value emitter"
 
 -- Fill argument registers only after the last potentially allocating
 -- expression. In particular a nested call may reuse all of the registers.
-emitKnown :: Bool -> ModEnv -> [(String,Int)] -> String -> [LExpr] -> EM (String,Int)
+emitKnown :: Maybe Exit -> ModEnv -> [(String,Int)] -> String -> [LExpr] -> EM (String,Int)
 -- The suffix has already passed through lazy argument conversion. Build
 -- the literal once with that rooted slot as its tail, rather than copying
 -- each character into another list through the ordinary append entry.
-emitKnown _ env bs "++" [LLit (LString text),rest] = do
+emitKnown dest env bs "++" [LLit (LString text),rest] = do
   (code,slot) <- emitExpr env bs rest
-  result <- freshTemp
+  result <- resultSlot dest
   pure (code ++ "  " ++ temp result ++ " = " ++ stringLiteral text (Just slot) ++ ";\n",result)
-emitKnown _ env bs op [a,b] | Just test <- literalTest env bs op a b = do
+emitKnown dest env bs op [a,b] | Just test <- literalTest env bs op a b = do
   (code,expr) <- test
-  result <- freshTemp
+  result <- resultSlot dest
   pure (code ++ "  " ++ temp result ++ " = uhs_bool(" ++ expr ++ ");\n",result)
-emitKnown _ env bs op [a,b] | op == "min" || op == "max" = do
+emitKnown dest env bs op [a,b] | op == "min" || op == "max" = do
   (ca,x) <- emitExpr env bs a
   (cb,y) <- emitExpr env bs b
-  result <- freshTemp
+  result <- resultSlot dest
   -- Comparing can move either value. Select the original (updated) slot
   -- only afterwards, preserving ties, signed zero and unordered values.
   let (yes,no) = if op == "min" then (x,y) else (y,x)
   pure (ca ++ cb ++ "  " ++ temp result ++ "=UHS_TEST(<=,le," ++ temp x ++ "," ++ temp y ++ ") ? "
         ++ temp yes ++ " : " ++ temp no ++ ";\n",result)
-emitKnown _ env bs "\0periodicSum" [f,LLit (LInt d),lo,hi] = do
+emitKnown dest env bs "\0periodicSum" [f,LLit (LInt d),lo,hi] = do
   (a,x) <- emitExpr env bs lo
   (b,y) <- emitExpr env bs hi
   (c,fn) <- emitExpr env bs f
-  result <- freshTemp
+  result <- resultSlot dest
   pure (a ++ b ++ c ++ "{ uint64_t lo=uhs_force_bits(rt," ++ temp x ++ ");\n"
     ++ "  uint64_t hi=uhs_force_bits(rt," ++ temp y ++ "), sum=0;\n"
     ++ "  if (uhs_bits_to_i64(lo)<=uhs_bits_to_i64(hi)) {\n"
@@ -746,21 +786,21 @@ emitKnown _ env bs "\0periodicSum" [f,LLit (LInt d),lo,hi] = do
     ++ "      uint64_t v=uhs_force_bits(rt,uhs_apply(rt," ++ temp fn ++ ",arg));\n"
     ++ "      sum+=v*(width/period+(i<=width%period));\n    }\n  }\n"
     ++ "  " ++ temp result ++ "=uhs_mk_int(rt,uhs_bits_to_i64(sum)); }\n",result)
-emitKnown _ env bs "\0polyRange" [lo,hi,LLit (LInt p),LLit (LInt q),LLit (LInt r)] = do
+emitKnown dest env bs "\0polyRange" [lo,hi,LLit (LInt p),LLit (LInt q),LLit (LInt r)] = do
   (a,x) <- emitExpr env bs lo
   (b,y) <- emitExpr env bs hi
-  result <- freshTemp
+  result <- resultSlot dest
   let coeff n = ",(uint64_t)(" ++ cIntLiteral n ++ ")"
   pure (a ++ b ++ "{ uint64_t lo=uhs_force_bits(rt," ++ temp x ++ ");\n"
     ++ "  uint64_t hi=uhs_force_bits(rt," ++ temp y ++ ");\n"
     ++ "  uint64_t sum=uhs_sum_poly(lo,hi" ++ concatMap coeff [p,q,r] ++ ");\n"
     ++ "  " ++ temp result ++ "=uhs_mk_int(rt,uhs_bits_to_i64(sum)); }\n", result)
-emitKnown tail env bs "\0sumMapRange" args@[LVar f,lo,hi] =
+emitKnown dest env bs "\0sumMapRange" args@[LVar f,lo,hi] =
   case findName f (closureTable env) of
     Just (lbl,LClosure _ LFun [] [_] (LWorker False _ Nothing)) -> do
       (a,x) <- emitExpr env bs lo
       (b,y) <- emitExpr env bs hi
-      result <- freshTemp
+      result <- resultSlot dest
       -- The mapper is known to accept Int. Keep the loop index and sum
       -- unboxed, including at maxBound, and box just the final result.
       pure (a ++ b ++ unlines
@@ -773,8 +813,8 @@ emitKnown tail env bs "\0sumMapRange" args@[LVar f,lo,hi] =
         , "  }"
         , "  " ++ temp result ++ " = uhs_mk_int(rt,uhs_bits_to_i64(sum));"
         , "}" ],result)
-    _ -> emitRegistered tail env bs "\0sumMapRange" args
-emitKnown tail env bs name args = emitRegistered tail env bs name args
+    _ -> emitRegistered dest env bs "\0sumMapRange" args
+emitKnown dest env bs name args = emitRegistered dest env bs name args
 
 arguments :: ModEnv -> [(String,Int)] -> [LExpr] -> EM String
 arguments env bindings args = do
@@ -800,27 +840,27 @@ packed env name args = case findName name (constructorTable env) of
   Just (lbl,ConInfo _ _ n mask) | n > 0 && n <= 8 && n == length args && all (==0) mask -> Just lbl
   _ -> Nothing
 
-emitPacked :: ModEnv -> [(String,Int)] -> Int -> [LExpr] -> EM (String,Int)
-emitPacked env bs lbl args = do
+emitPacked :: Maybe Exit -> ModEnv -> [(String,Int)] -> Int -> [LExpr] -> EM (String,Int)
+emitPacked dest env bs lbl args = do
   parts <- mapM (operand env bs) args
-  result <- freshTemp
+  result <- resultSlot dest
   let fields = concat [',':value | (_,value) <- parts]
   pure (concatMap fst parts ++ "  UHS_PACK(" ++ show result ++ "," ++ show lbl ++ fields ++ ");\n",result)
 
-emitRegistered :: Bool -> ModEnv -> [(String,Int)] -> String -> [LExpr] -> EM (String,Int)
-emitRegistered _ env bs name args | Just lbl <- packed env name args = emitPacked env bs lbl args
-emitRegistered tail env bindings name args = do
+emitRegistered :: Maybe Exit -> ModEnv -> [(String,Int)] -> String -> [LExpr] -> EM (String,Int)
+emitRegistered dest env bs name args | Just lbl <- packed env name args = emitPacked dest env bs lbl args
+emitRegistered dest env bindings name args = do
   target <- resolveName env bindings name
   code <- arguments env bindings args
   let arity = show (length args)
   case findName name (constructorTable env) of
     Just (lbl,_) -> do
-      result <- freshTemp
+      result <- resultSlot dest
       pure (code ++ "  " ++ temp result ++ " = uhs_construct(rt,&d" ++ show lbl ++ ",rt->ar);\n", result)
-    Nothing | tail -> pure (code ++ "  rt->tail_fn = " ++ target ++ ";\n"
+    Nothing | tailPosition dest -> pure (code ++ "  rt->tail_fn = " ++ target ++ ";\n"
       ++ "  rt->tail_call = " ++ arity ++ ";\n", 0)
     Nothing -> do
-      result <- freshTemp
+      result <- resultSlot dest
       pure (code ++ "  " ++ temp result ++ " = uhs_call_known(rt, " ++ target ++ ", " ++ arity ++ ");\n", result)
 
 -- A known, exactly saturated static FUN can reuse the argument registers.
@@ -914,11 +954,11 @@ storeFields :: Int -> [String] -> String
 storeFields slot values = concat ["  ((W *)" ++ temp slot ++ ")[" ++ show i ++ "] = " ++ value ++ ";\n"
                                   | (i,value) <- zip [1..] values]
 
-emitLet :: Bool -> ModEnv -> [(String, Int)] -> [LBind] -> LExpr -> EM (String, Int)
-emitLet tail env bindings binds body = do
+emitLet :: Maybe Exit -> ModEnv -> [(String, Int)] -> [LBind] -> LExpr -> EM (String, Int)
+emitLet dest env bindings binds body = do
   (allocCode, recursiveBindings, allocated) <- allocateBinds bindings binds
   let fillCode = concatMap (fillBind recursiveBindings) allocated
-  (bodyCode, bodyTemp) <- emitIn tail env recursiveBindings body
+  (bodyCode, bodyTemp) <- emitIn dest env recursiveBindings body
   pure (allocCode ++ fillCode ++ bodyCode, bodyTemp)
   where
     allocateBinds bs [] = pure ("", bs, [])
@@ -945,60 +985,67 @@ emitLet tail env bindings binds body = do
       Just n -> temp n
       Nothing -> error "backend: capture missing from recursive environment"
 
-emitMatch :: Bool -> ModEnv -> [(String, Int)] -> [LExpr] -> [LClause] -> EM (String, Int)
-emitMatch tail env bs [test] [LClause [PCon "True" []] (LBody yes),LClause [PCon "False" []] (LBody no)] = do
-  result <- freshTemp
-  other <- freshLabel
-  done <- freshLabel
-  (check,((t,a),(f,b))) <- disjoint (emitTest env bs other test)
-    (disjoint (emitIn tail env bs yes) (emitIn tail env bs no))
-  pure (check ++ t ++ "  " ++ temp result ++ "=" ++ temp a ++ "; goto " ++ cLabel done ++ ";\n"
-    ++ cLabel other ++ ": ;\n" ++ f ++ "  " ++ temp result ++ "=" ++ temp b ++ ";\n"
-    ++ cLabel done ++ ": ;\n",result)
-emitMatch tail env bindings scruts [LClause pats (LBody body)]
+trivial :: Pattern -> Bool
+trivial (PVar _) = True
+trivial PWild = True
+trivial _ = False
+
+emitMatch :: Maybe Exit -> ModEnv -> [(String, Int)] -> [LExpr] -> [LClause] -> EM (String, Int)
+emitMatch dest env bindings scruts [LClause pats (LBody body)]
   | length scruts == length pats && all trivial pats = do
     parts <- mapM (emitExpr env bindings) scruts
     let bs = [(n,i) | (PVar n,(_,i)) <- zip pats parts] ++ bindings
-    (code,result) <- emitIn tail env bs body
+    (code,result) <- emitIn dest env bs body
     pure (concatMap fst parts ++ code,result)
-  where
-    trivial (PVar _) = True
-    trivial PWild = True
-    trivial _ = False
-emitMatch tail env bindings scruts clauses = do
+emitMatch Nothing env bindings scruts clauses = do
   result <- freshTemp
-  scrutResults <- mapM (emitExpr env bindings) scruts
   done <- freshLabel
+  code <- emitBranches (Join result done) env bindings scruts clauses
+  pure (code ++ cLabel done ++ ": ;\n",result)
+emitMatch (Just exit) env bindings scruts clauses = do
+  code <- emitBranches exit env bindings scruts clauses
+  pure (code,0)
+
+emitBranches :: Exit -> ModEnv -> [(String,Int)] -> [LExpr] -> [LClause] -> EM String
+emitBranches exit env bs [test] [LClause [PCon "True" []] (LBody yes),LClause [PCon "False" []] (LBody no)] = do
+  other <- freshLabel
+  (check,(t,f)) <- disjoint (emitTest env bs other test)
+    (disjoint (emitTo exit env bs yes) (emitTo exit env bs no))
+  pure (check ++ t ++ cLabel other ++ ": ;\n" ++ f)
+emitBranches exit env bindings scruts clauses = do
+  scrutResults <- mapM (emitExpr env bindings) scruts
   -- Only the leading constructor column is unconditionally demanded.
   -- Share its tag across rows, including after a failed nested test or
   -- guard. Never save a pointer into the moving heap in a C local.
-  let (setup,inputs) = case (map (matchInput . snd) scrutResults,clauses) of
-        ((slot,test):xs,LClause (PCon _ _:_) _ : LClause (PCon _ _:_) _ : _) ->
-          let tag = "tag" ++ show done
-          in ("  const int " ++ tag ++ "=" ++ test ++ ";\n",(slot,tag):xs)
-        (xs,_) -> ("",xs)
-  clauseCode <- emitClauses bindings result done inputs clauses
-  pure (concatMap fst scrutResults ++ setup ++ clauseCode ++ cLabel done ++ ": ;\n", result)
+  (setup,inputs) <- case (map (matchInput . snd) scrutResults,clauses) of
+    ((slot,test):xs,LClause (PCon _ _:_) _ : LClause (PCon _ _:_) _ : _) -> do
+      i <- freshLabel
+      let tag = "tag" ++ show i
+      pure ("  const int " ++ tag ++ "=" ++ test ++ ";\n",(slot,tag):xs)
+    (xs,_) -> pure ("",xs)
+  clauseCode <- emitClauses inputs clauses
+  pure (concatMap fst scrutResults ++ setup ++ clauseCode)
   where
-    emitClauses _ _ _ _ [] =
-      pure "  uhs_die(\"non-exhaustive patterns\");\n"
-    emitClauses bs result done scrutTemps (clause : rest) = do
+    emitClauses _ [] = pure "  uhs_die(\"non-exhaustive patterns\"); UHS_RETURN(0);\n"
+    emitClauses scrutTemps (clause@(LClause pats rhs) : rest) = do
       failure <- freshLabel
-      (thisCode,restCode) <- disjoint (emitClause tail env bs scrutTemps failure done result clause)
-        (emitClauses bs result done scrutTemps rest)
-      pure (thisCode ++ cLabel failure ++ ": ;\n" ++ restCode)
+      let row = emitClause exit env bindings scrutTemps failure clause
+      case rhs of
+        LBody _ | null rest && all trivial pats -> row
+        _ -> do
+          (thisCode,restCode) <- disjoint row (emitClauses scrutTemps rest)
+          pure (thisCode ++ cLabel failure ++ ": ;\n" ++ restCode)
 
 matchInput :: Int -> (Int,String)
 matchInput i = (i,"uhs_match_tag(rt,&" ++ temp i ++ ")")
 
-emitClause :: Bool -> ModEnv -> [(String, Int)] -> [(Int,String)] -> Int -> Int -> Int
-           -> LClause -> EM String
-emitClause tail env bindings scrutTemps failure done result (LClause pats right) =
+emitClause :: Exit -> ModEnv -> [(String, Int)] -> [(Int,String)] -> Int -> LClause -> EM String
+emitClause exit env bindings scrutTemps failure (LClause pats right) =
   if length pats /= length scrutTemps
   then abort "backend: pattern/scrutinee arity mismatch"
   else do
     (patternCode, bindings') <- emitPatterns bindings scrutTemps pats
-    rightCode <- emitRightWithEnv tail env bindings' failure done result right
+    rightCode <- emitRightWithEnv exit env bindings' failure right
     pure (patternCode ++ rightCode)
   where
     emitPatterns bs [] [] = pure ("", bs)
@@ -1007,19 +1054,19 @@ emitClause tail env bindings scrutTemps failure done result (LClause pats right)
       (moreCode, bs'') <- emitPatterns bs' scruts' pats'
       pure (code ++ moreCode, bs'')
 
-emitRightWithEnv :: Bool -> ModEnv -> [(String, Int)] -> Int -> Int -> Int -> LRight -> EM String
-emitRightWithEnv tail env bindings _ done result (LBody body) = do
-  (code, bodyTemp) <- emitIn tail env bindings body
-  pure (code ++ "  " ++ temp result ++ " = " ++ temp bodyTemp ++ ";\n  goto "
-    ++ cLabel done ++ ";\n")
-emitRightWithEnv tail env bindings failure done result (LGuards guards) =
-  emitGuards tail env bindings failure done result guards
-emitRightWithEnv _ env bindings failure done result (LTrial trial) = do
+emitRightWithEnv :: Exit -> ModEnv -> [(String, Int)] -> Int -> LRight -> EM String
+emitRightWithEnv exit env bindings _ (LBody body) = emitTo exit env bindings body
+emitRightWithEnv exit env bindings failure (LGuards guards) =
+  emitGuards exit env bindings failure guards
+emitRightWithEnv exit env bindings failure (LTrial trial) = do
+  -- The trial itself is not in tail position. Only success commits to
+  -- the destination; an empty wrapper must still try the following row.
   (code,slot) <- emitExpr env bindings trial
+  result <- resultSlot (Just exit)
   let v = temp slot
   pure (code ++ "  " ++ v ++ " = uhs_eval(rt," ++ v ++ ");\n"
     ++ "  if (uhs_info_at((W *)" ++ v ++ ")->tag == 3) goto " ++ cLabel failure ++ ";\n"
-    ++ "  " ++ temp result ++ " = ((W *)" ++ v ++ ")[1]; goto " ++ cLabel done ++ ";\n")
+    ++ "  " ++ temp result ++ " = ((W *)" ++ v ++ ")[1];\n" ++ finish exit result)
 
 -- Branch on the test once. Preserve the ordinary comparison path for
 -- structural values, boxed numbers and unevaluated operands.
@@ -1078,14 +1125,16 @@ condition env bs test = case test of
     (code,x) <- emitExpr env bs test
     pure (code,"uhs_expect_bool(rt," ++ temp x ++ ")")
 
-emitGuards :: Bool -> ModEnv -> [(String, Int)] -> Int -> Int -> Int -> [(LExpr, LExpr)] -> EM String
-emitGuards _ _ _ failure _ _ [] = pure ("  goto " ++ cLabel failure ++ ";\n")
-emitGuards tail env bindings failure done result ((guard, body) : rest) = do
+emitGuards :: Exit -> ModEnv -> [(String, Int)] -> Int -> [(LExpr, LExpr)] -> EM String
+emitGuards _ _ _ failure [] = pure ("  goto " ++ cLabel failure ++ ";\n")
+emitGuards exit env bindings failure [(guard,body)] = do
+  (check,yes) <- disjoint (emitTest env bindings failure guard) (emitTo exit env bindings body)
+  pure (check ++ yes)
+emitGuards exit env bindings failure ((guard, body) : rest) = do
   next <- freshLabel
-  (guardCode,((bodyCode,bodyTemp),restCode)) <- disjoint (emitTest env bindings next guard)
-    (disjoint (emitIn tail env bindings body) (emitGuards tail env bindings failure done result rest))
-  pure (guardCode ++ bodyCode ++ "  " ++ temp result ++ " = " ++ temp bodyTemp ++ ";\n  goto "
-    ++ cLabel done ++ ";\n" ++ cLabel next ++ ": ;\n" ++ restCode)
+  (check,(yes,no)) <- disjoint (emitTest env bindings next guard)
+    (disjoint (emitTo exit env bindings body) (emitGuards exit env bindings failure rest))
+  pure (check ++ yes ++ cLabel next ++ ": ;\n" ++ no)
 
 -- Pattern emission -----------------------------------------------------------
 
