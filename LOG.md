@@ -65,13 +65,13 @@ the embedded runtime sources for development.
 
 ### Verified on x86-64 Windows, MinGW GCC 16.1.0
 
-The previous-seed bootstrap and `./build verify` reproduced the 5,168,815-byte
+The previous-seed bootstrap and `./build verify` reproduced the 5,170,384-byte
 C seed. It passed `gcc -std=c99 -pedantic-errors -fsyntax-only bootstrap/uhs.c`.
 All 79 frontend/renamer/type/Core unit tests and both direct runtime and ABI
 tests passed. The C-built compiler passed 13 diagnostics, 82 optimized
 programs and 81 unoptimized programs under GC stress. Only `Fusion` is
 skipped without optimization: its largest range contains 2^64 elements.
-GHC 9.8.4 agreed with this seed on 179 parity cases under the matrix
+GHC 9.8.4 agreed with this seed on 180 parity cases under the matrix
 above and on the four Hackage probes under GC stress. The suite caught
 incorrect prefix-minus binding, broken left sections, lossy Double output,
 escaping and empty-list/tuple rendering errors, invalid entry types, invalid
@@ -92,7 +92,42 @@ literal `float2Double (double2Float 1.1)` GHC 9.8.4 printed `1.1` at -O2
 and `1.100000023841858` at -O0; UHS retained the single-precision rounding
 in both modes. The runtime-input version agrees across the tested builds.
 
-### Direct returns and shared branch destinations
+### Completed thunk updates and cached exceptions
+
+The collector now traces the exception stored in a failed static thunk.
+`SharedFailures` caught a lost payload when the same exception was raised
+again after a collection. Before the fix both UHS modes failed the tiny-heap
+test with `show: unsupported value`. An active black hole has no payload
+to trace, even though it shares a tag with the cached failure.
+
+`uhs_eval` follows completed updates before setting up the evaluator's
+root and arithmetic stack. The walk never allocates or changes the caller's
+root. A thunk, black hole or cached exception still goes through the full
+evaluator. GCC and Clang get a no-inline hint on that loop: MinGW `-Os`
+otherwise saved its registers even for immediate values. Rebuild the split
+runtime to pick up both changes.
+
+`gcov` counts at `z` show how often `uhs_eval` entered the rooted loop.
+Timings are separate, with identical module objects linked against each
+`-Os` runtime. Medians include startup, 12 rotating runs per build, also
+including an experimental build without the no-inline hint. All builds
+agreed at `!`, `T` and `z`; allocation at `z` matched across UHS builds.
+
+| Workload | Rooted entries old/new | `3d39f7c` ms | No hint ms | This version ms | GHC `-O2` ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `Packets` | 4/4 | 36.79 | 39.69 | 37.67 | 42.03 |
+| `Threshold` | 244,817/122,409 | 77.14 | 77.06 | 79.50 | 58.07 |
+| `CommandTags` | 2,961,153/354 | 106.68 | 80.69 | 80.32 | 80.78 |
+
+Self-emission on identical final sources produced the same 5,126,569-byte
+module in both releases and separate stats builds. Three alternating runs
+per release gave medians of 56.801 vs 50.000 s and 244.4 MiB peak for both.
+Managed bytes rose from 4,174,514,800 to 4,174,515,584 with 220 collections
+in both. The executable grew 1,536 bytes to 4,347,904. The GHC-built
+compiler reproduced the seed and unmodified Koka 3.2.2 passed the native,
+Node and diagnostic checks.
+
+### Direct returns and shared branch destinations (`3d39f7c`)
 
 `Emit` passes the destination through nested matches, lets and strict
 bindings. A successful arm returns an existing root or writes directly

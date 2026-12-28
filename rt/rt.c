@@ -255,7 +255,9 @@ static void uhs_gc_(UhsRT *rt, size_t target_words) {
   for (struct UhsStatics *s = uhs_statics_list; s; s = s->next) {
     W *cell = s->cell;
     UhsInfo *info = uhs_info_at(cell);
-    if (info->tag == TAG_IND) {
+    /* A failed update retains the exception just as a successful update
+       retains its result. An in-progress black hole has no such payload. */
+    if (info->tag == TAG_IND || info == &uhs_info_rethrow) {
       uhs_visit(&cell[1]);
     } else if (info->tag == TAG_THUNK && info->size != 0) {
       uhs_die("static thunk with free vars");
@@ -1069,16 +1071,21 @@ static void uhs_unwind(UhsRT *rt, W failure) {
   longjmp(trap->jump,1);
 }
 
-W uhs_eval(UhsRT *rt, W v) {
+static W uhs_ind_target(W v) {
+  W next = ((W *)v)[1];
+  if (next == v) uhs_die("self-referential indirection");
+  return next;
+}
+
+/* Inlining this single-use loop makes even an immediate save the full
+   evaluator's registers on some targets, including MinGW at -Os. */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+static W uhs_eval_slow(UhsRT *rt, W v) {
   UhsRoot root;
   UhsFrame *s = &rt->pending;
   size_t base = s->count;
-  if (UHS_ISIMM(v)) return v;
-  /* A value already in WHNF cannot allocate or need an update frame. */
-  if (v) {
-    unsigned tag = uhs_info_at((W *)v)->tag;
-    if (tag != TAG_THUNK && tag != TAG_IND && tag != TAG_BH) return v;
-  }
   uhs_push_root(rt, &root, &v);
   for (;;) {
     W *node;
@@ -1087,8 +1094,7 @@ W uhs_eval(UhsRT *rt, W v) {
     node = (W *)v;
     info = UHS_ISIMM(v) ? NULL : uhs_info_at(node);
     if (info && info->tag == TAG_IND) {
-      if ((W)node[1] == v) uhs_die("self-referential indirection");
-      v = node[1];
+      v = uhs_ind_target(v);
     } else if (info && info->tag == TAG_THUNK) {
       W result;
       int label = (int)info->entry;
@@ -1149,6 +1155,21 @@ W uhs_eval(UhsRT *rt, W v) {
   }
   uhs_pop_root(rt, &root);
   return v;
+}
+
+/* Completed updates need no evaluator frame. Follow them without allocating
+   or rewriting the caller's root. Both black holes and cached exceptions
+   use TAG_BH and must reach the ordinary evaluator. */
+W uhs_eval(UhsRT *rt, W v) {
+  for (;;) {
+    if (UHS_ISIMM(v)) return v;
+    if (!v) break;
+    unsigned tag = uhs_info_at((W *)v)->tag;
+    if (tag == TAG_THUNK || tag == TAG_BH) break;
+    if (tag != TAG_IND) return v;
+    v = uhs_ind_target(v);
+  }
+  return uhs_eval_slow(rt,v);
 }
 
 static W uhs_make_pap1(UhsRT *rt, W fn, W arg, int held) {
@@ -1256,11 +1277,8 @@ W uhs_apply_many(UhsRT *rt, W fn, int argc, int tail) {
   if (argc < 2 || argc > UHS_MAX_AR) uhs_die("bad indirect argument count");
   /* An evaluated function-valued thunk is common in higher-order loops.
      Follow completed updates without entering the evaluator or touching ar. */
-  while (fn && UHS_ISPTR(fn) && uhs_info_at((W *)fn)->tag == TAG_IND) {
-    W next = ((W *)fn)[1];
-    if (next == fn) uhs_die("self-referential indirection");
-    fn = next;
-  }
+  while (fn && UHS_ISPTR(fn) && uhs_info_at((W *)fn)->tag == TAG_IND)
+    fn = uhs_ind_target(fn);
   W fun = fn;
   int held = 0;
   if (fn && UHS_ISPTR(fn)) {
