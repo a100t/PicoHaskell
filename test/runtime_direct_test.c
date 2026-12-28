@@ -16,6 +16,8 @@ static UhsInfo i_gc_thunk = { 1004, TAG_THUNK, 0, 0, "test-gc-thunk" };
 static UhsInfo i_gc_fun = { 1005, TAG_THUNK, 0, 0, "test-gc-function" };
 static UhsInfo i_gc_code = { 1006, TAG_FUN, 0, 1, "test-gc-code" };
 static W f_gc_code[1] = { (W)&i_gc_code };
+static UhsInfo i_chunk = { 1007, TAG_FUN, 0, 1, "test-chunk" };
+static W f_chunk[1] = { (W)&i_chunk };
 extern W uhs_fun_sumPacked[], uhs_fun_productPacked[], uhs_fun_countPacked[], uhs_fun_foldPacked[];
 extern W uhs_fun_foldMap[];
 extern W uhs_fun_listTake[], uhs_fun_listDrop[], uhs_fun_listLast[], uhs_fun_lengthTake[];
@@ -26,7 +28,7 @@ static UhsInfo i_true = { 0, 5, 0, 0, "True" };
 static W false_node[1] = { (W)&i_false };
 static W true_node[1] = { (W)&i_true };
 
-static int thunk_entries, code_entries;
+static int thunk_entries, code_entries, chunk_entries;
 
 void uhs_scan_frames(UhsRT *rt, void (*visit)(W *)) {
   (void)rt;
@@ -64,6 +66,14 @@ W uhs_invoke(UhsRT *rt, int label, W node, int argc, W *argv) {
       memset(rt->ar,0,sizeof rt->ar);
       uhs_gc(rt);
       return UHS_MKINT(item >> 2);
+    }
+    case 1007: {
+      W item = argv[0];
+      if (argc != 1 || !UHS_ISIMM(item)) uhs_die("expected immediate chunk key");
+      ++chunk_entries;
+      memset(rt->ar,0,sizeof rt->ar);
+      if (chunk_entries % 17 == 0) uhs_gc(rt);
+      return UHS_INTVAL(item) ? uhs_mk_cons(rt,item,uhs_mk_nil(rt)) : uhs_mk_nil(rt);
     }
     default:
       uhs_die("bad generated label");
@@ -340,6 +350,32 @@ static void check_search(UhsRT *rt) {
   s[1] = uhs_mk_cons(rt,s[0],uhs_builtin("undefined"));
   check(bool_value(rt,apply2(rt,(W)uhs_fun_listElem,UHS_MKINT(42),s[1])),"member entered tail");
   check(bool_value(rt,apply2(rt,(W)uhs_fun_listNotElem,uhs_builtin("undefined"),uhs_mk_nil(rt))),"empty notElem entered key");
+  rt->frames = frame.next;
+}
+
+static void check_flatten(UhsRT *rt) {
+  W s[3] = {0};
+  UhsFrame frame = {rt->frames,s,3};
+  rt->frames = &frame;
+  s[0] = uhs_mk_string(rt,"last");
+  s[1] = uhs_mk_cons(rt,s[0],uhs_mk_nil(rt));
+  for (int i = 0; i < 1000; ++i) s[1] = uhs_mk_cons(rt,uhs_mk_nil(rt),s[1]);
+  size_t before = rt->alloced;
+  s[2] = apply1(rt,uhs_builtin("concat"),s[1]);
+  check(s[2] == s[0] && before == rt->alloced,"concat copied final chunk or allocated for empty chunks");
+
+  s[1] = uhs_mk_cons(rt,UHS_MKINT(2),uhs_mk_nil(rt));
+  s[1] = uhs_mk_cons(rt,UHS_MKINT(1),s[1]);
+  for (int i = 0; i < 1000; ++i) s[1] = uhs_mk_cons(rt,UHS_MKINT(0),s[1]);
+  rt->ar[0] = (W)f_chunk; rt->ar[1] = s[1];
+  s[1] = 0;
+  before = rt->alloced;
+  s[2] = uhs_call_known(rt,uhs_builtin("concatMap"),2);
+  check(as_int(rt,list_head(rt,s[2])) == 1 && chunk_entries == 1001,"concatMap lookahead");
+  check(rt->alloced - before < 16,"concatMap allocated per empty chunk");
+  s[1] = list_tail(rt,s[2]);
+  check(as_int(rt,list_head(rt,s[1])) == 2,"concatMap lost tail across GC");
+  check(as_int(rt,list_head(rt,s[1])) == 2 && chunk_entries == 1002,"concatMap repeated a shared callback");
   rt->frames = frame.next;
 }
 
@@ -647,6 +683,7 @@ int main(int argc, char **argv) {
   check_list_runs(rt);
   check_slices(rt);
   check_search(rt);
+  check_flatten(rt);
   check_survivors(rt);
   puts("runtime_direct_test: ok");
   return 0;

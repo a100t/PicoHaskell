@@ -2132,57 +2132,27 @@ static W uhs_b_append(UhsRT *rt, W xs, W ys) { return uhs_list_step(rt,&uhs_info
 static W uhs_b_map(UhsRT *rt, W f, W xs) { return uhs_list_step(rt,&uhs_info_h_map,xs,f); }
 static W uhs_b_filter(UhsRT *rt, W p, W xs) { return uhs_list_step(rt,&uhs_info_h_filter,xs,p); }
 
-static W uhs_b_concat(UhsRT *rt, W xss) {
-  UhsRoot rx;
-  W result;
-  uhs_push_root(rt, &rx, &xss);
-  xss = uhs_eval(rt, xss);
-  if (xss == 0 || UHS_ISIMM(xss)) { uhs_die("concat: expected list"); result = 0; }
-  else if (uhs_info_at((W *)xss)->tag == 3) result = UHS_NIL;
-  else if (uhs_info_at((W *)xss)->tag == 2) {
-    W xs = ((W *)xss)[1], rest;
-    UhsRoot rxs, rr;
-    uhs_push_root(rt, &rxs, &xs);
-    rest = uhs_make_node(rt, &uhs_info_h_concat, 1, ((W *)xss)[2], 0, 0);
-    uhs_push_root(rt, &rr, &rest);
-    result = uhs_b_append(rt, xs, rest);
-    uhs_pop_root(rt, &rr);
-    uhs_pop_root(rt, &rxs);
-  } else {
-    uhs_die("concat: expected list");
-    result = 0;
+/* The caller supplies three rooted slots. Finding the first output cons
+   demands the inner spine anyway, so skip empty chunks here and allocate
+   a continuation only when there is something to append. */
+static W uhs_flatten(UhsRT *rt, W *fn, W *xs, W *chunk) {
+  for (;;) {
+    int tag = uhs_match_tag(rt,xs);
+    if (tag == 3) return UHS_NIL;
+    if (tag != 2) uhs_die(*fn ? "concatMap: expected list" : "concat: expected list");
+    *chunk = ((W *)*xs)[1];
+    *xs = uhs_visible_tail(*xs);
+    if (*fn) *chunk = uhs_apply(rt,*fn,*chunk);
+    tag = uhs_match_tag(rt,chunk);
+    if (tag == 3) continue;
+    if (tag != 2) uhs_die("++: expected list");
+    /* A known final chunk can be returned unchanged. Do not evaluate
+       the outer tail to decide this: the chunk could be infinite. */
+    if (*xs && UHS_ISPTR(*xs) && uhs_info_at((W *)*xs)->tag == 3) return *chunk;
+    W rest = *fn ? uhs_make_node(rt,&uhs_info_h_concatmap,2,*fn,*xs,0)
+                 : uhs_make_node(rt,&uhs_info_h_concat,1,*xs,0,0);
+    return uhs_b_append(rt,*chunk,rest);
   }
-  uhs_pop_root(rt, &rx);
-  return result;
-}
-
-static W uhs_b_concatmap(UhsRT *rt, W f, W xs) {
-  UhsRoot rf, rx;
-  W result;
-  uhs_push_root(rt, &rf, &f);
-  uhs_push_root(rt, &rx, &xs);
-  xs = uhs_eval(rt, xs);
-  if (xs == 0 || UHS_ISIMM(xs)) { uhs_die("concatMap: expected list"); result = 0; }
-  else if ((uhs_info_at((W *)xs))->tag == 3) result = UHS_NIL;
-  else if ((uhs_info_at((W *)xs))->tag == 2) {
-    W h = ((W *)xs)[1], first, rest;
-    UhsRoot rh, rf_, rr;
-    uhs_push_root(rt, &rh, &h);
-    first = uhs_make_node(rt, &uhs_info_h_apply, 2, f, h, 0);
-    uhs_push_root(rt, &rf_, &first);
-    rest = uhs_make_node(rt, &uhs_info_h_concatmap, 2, f, ((W *)xs)[2], 0);
-    uhs_push_root(rt, &rr, &rest);
-    result = uhs_b_append(rt, first, rest);
-    uhs_pop_root(rt, &rr);
-    uhs_pop_root(rt, &rf_);
-    uhs_pop_root(rt, &rh);
-  } else {
-    uhs_die("concatMap: expected list");
-    result = 0;
-  }
-  uhs_pop_root(rt, &rx);
-  uhs_pop_root(rt, &rf);
-  return result;
 }
 
 static int uhs_fold_forces_tail(UhsRT *rt, W f) {
@@ -3763,10 +3733,17 @@ static W uhs_runtime_invoke(UhsRT *rt, int label, W node, int argc, W *argv) {
       break;
     }
     case L_REVERSE: result = uhs_b_reverse(rt, a); break;
-    case L_CONCAT: result = uhs_b_concat(rt, a); break;
+    case L_CONCAT: case L_CONCATMAP: case L_H_CONCAT: case L_H_CONCATMAP:
+      if (label == L_H_CONCAT) b = ((W *)node)[1];
+      else if (label == L_H_CONCATMAP) { a = ((W *)node)[1]; b = ((W *)node)[2]; }
+      else {
+        if (label == L_CONCAT) { b = a; a = 0; }
+        if (argv == rt->ar) rt->ar[argc-1] = 0;
+      }
+      result = uhs_flatten(rt,&a,&b,&c);
+      break;
     case L_MAP: result = uhs_b_map(rt, a, b); break;
     case L_FILTER: result = uhs_b_filter(rt, a, b); break;
-    case L_CONCATMAP: result = uhs_b_concatmap(rt, a, b); break;
     case L_FOLDR: result = uhs_b_foldr(rt, a, b, c); break;
     case L_ANDLIST: case L_ORLIST: case L_LIST_ANY: case L_LIST_ALL:
     case L_PACKED_ANY: case L_PACKED_ALL: {
@@ -3991,8 +3968,6 @@ static W uhs_runtime_invoke(UhsRT *rt, int label, W node, int argc, W *argv) {
       break;
     case L_H_MAP: result = uhs_b_map(rt, ((W *)node)[1], ((W *)node)[2]); break;
     case L_H_FILTER: result = uhs_b_filter(rt, ((W *)node)[1], ((W *)node)[2]); break;
-    case L_H_CONCAT: result = uhs_b_concat(rt, ((W *)node)[1]); break;
-    case L_H_CONCATMAP: result = uhs_b_concatmap(rt, ((W *)node)[1], ((W *)node)[2]); break;
     case L_H_FOLDR:
       result = uhs_b_foldr(rt, ((W *)node)[1], ((W *)node)[2], ((W *)node)[3]);
       break;

@@ -464,6 +464,7 @@ optimizeModule prelude (TypeInfo env) ds core@(CoreModule binds cons) = do
     consumer (Var "null") (Var "[]") = [Var "True"]
     consumer (Var "null") (App (App (Var ":") _) _) = [Var "False"]
     consumer (Var "null") (App (App (Var "map") _) xs) = [App (Var "null") xs]
+    consumer (Var "concat") (App (App (Var "map") f) xs) = [call "concatMap" f xs]
     consumer (Var "head") (App (App (Var ":") h) _) = [h]
     consumer (Var "tail") (App (App (Var ":") _) t) = [t]
     consumer (Var "fst") (App (App (Var "(,)") a) _) = [a]

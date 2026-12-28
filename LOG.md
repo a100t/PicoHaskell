@@ -65,13 +65,13 @@ the embedded runtime sources for development.
 
 ### Verified on x86-64 Windows, MinGW GCC 16.1.0
 
-The previous-seed bootstrap and `./build verify` reproduced the 5,542,065-byte
+The previous-seed bootstrap and `./build verify` reproduced the 5,537,631-byte
 C seed. It passed `gcc -std=c99 -pedantic-errors -fsyntax-only bootstrap/uhs.c`.
 All 79 frontend/renamer/type/Core unit tests and both direct runtime and ABI
 tests passed. The C-built compiler passed 13 diagnostics, 82 optimized
 programs and 81 unoptimized programs under GC stress. Only `Fusion` is
 skipped without optimization: its largest range contains 2^64 elements.
-GHC 9.8.4 agreed with this seed on 176 parity cases under the matrix
+GHC 9.8.4 agreed with this seed on 177 parity cases under the matrix
 above and on the four Hackage probes under GC stress. The suite caught
 incorrect prefix-minus binding, broken left sections, lossy Double output,
 escaping and empty-list/tuple rendering errors, invalid entry types, invalid
@@ -92,7 +92,27 @@ literal `float2Double (double2Float 1.1)` GHC 9.8.4 printed `1.1` at -O2
 and `1.100000023841858` at -O0; UHS retained the single-precision rounding
 in both modes. The runtime-input version agrees across the tested builds.
 
-### Short-circuit predicate scans
+### Skip empty chunks in concat and concatMap
+
+`uhs_flatten` handles both operations. The runtime enters one inner
+spine at a time, skips empty chunks in a loop and reuses a final chunk
+when the outer tail is visibly empty. It never forces that tail to check.
+`EGraph` also offers `concatMap f xs` for `concat (map f xs)`. `FlatChunks`
+and a direct test cover skipped exceptions, infinite lists and collections
+during the mapper. Rebuild the split runtime to use the new loop.
+
+`SparseChunks` at `z` allocated 18,520,000 vs 9,648,224 bytes. Twelve
+rotating runs including startup gave 99.61/77.30/48.17 ms medians
+(`265c86e`/new `-Os`, GHC `-O2`). `LinePieces` allocated 42,781,992 vs
+42,575,592 bytes but ran slower at 284.50/298.45/129.84 ms. All builds
+agreed at `!`, `T` and `z`. Self-emission on identical sources allocated
+4,309,660,096 vs 4,211,334,920 bytes. Three alternating release runs per
+build gave median times of 37.498 vs 32.807 s; peak working set rose from
+243.9 to 248.4 MiB. The executable shrank by 4,608 bytes. The GHC-built
+compiler reproduced the seed. Unmodified Koka 3.2.2 passed the native,
+Node and diagnostic checks.
+
+### Short-circuit predicate scans (`265c86e`)
 
 The graph can lower list `any` and `all`, `or` and `and` over a direct
 `map`, and `null` over a direct `filter` to a scan that stops on the
