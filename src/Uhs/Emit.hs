@@ -951,24 +951,36 @@ allocClosure :: Int -> Int -> String
 allocClosure slot lbl = "  " ++ temp slot ++ " = uhs_closure(rt,&" ++ infoName lbl ++ ");\n"
 
 storeFields :: Int -> [String] -> String
+storeFields _ [] = ""
+storeFields slot values | null (drop 8 values) =
+  "  UHS_CAPTURE(" ++ show slot ++ concat [',':value | value <- values] ++ ");\n"
 storeFields slot values = concat ["  ((W *)" ++ temp slot ++ ")[" ++ show i ++ "] = " ++ value ++ ";\n"
                                   | (i,value) <- zip [1..] values]
 
 emitLet :: Maybe Exit -> ModEnv -> [(String, Int)] -> [LBind] -> LExpr -> EM (String, Int)
 emitLet dest env bindings binds body = do
-  (allocCode, recursiveBindings, allocated) <- allocateBinds bindings binds
-  let fillCode = concatMap (fillBind recursiveBindings) allocated
+  (recursiveBindings, allocated) <- allocateBinds bindings binds
+  let allocCode = case allocated of
+        (first,_,_,_):_:_ | null (drop 8 allocated) && all dynamic allocated ->
+          "  UHS_BIND(" ++ show first ++ concat [",&" ++ infoName lbl | (_,lbl,_,_) <- allocated] ++ ");\n"
+        _ -> concatMap separate allocated
+      fillCode = concatMap (fillBind recursiveBindings) allocated
   (bodyCode, bodyTemp) <- emitIn dest env recursiveBindings body
   pure (allocCode ++ fillCode ++ bodyCode, bodyTemp)
   where
-    allocateBinds bs [] = pure ("", bs, [])
-    allocateBinds bs (b@(LBind name closureName _ _) : rest) = do
+    -- Consecutive roots are assigned before any captures are resolved.
+    -- Mixed groups containing shared statics keep individual allocations.
+    allocateBinds bs [] = pure (bs, [])
+    allocateBinds bs (LBind name closureName _ captures : rest) = do
       result <- freshTemp
       (lbl, closure) <- lookupClosure env closureName
-      (laterCode, finalBindings, laterAllocated) <- allocateBinds ((name, result) : bs) rest
-      let new = if share closure then "  " ++ temp result ++ "=(W)&" ++ nodeName lbl ++ ";\n"
-                else allocClosure result lbl
-      pure (new ++ laterCode, finalBindings, (result, b) : laterAllocated)
+      if length captures /= closureCaptureCount closure then abort "backend: binding capture count mismatch"
+        else do
+          (finalBindings, later) <- allocateBinds ((name, result) : bs) rest
+          pure (finalBindings, (result,lbl,share closure,captures) : later)
+    dynamic (_,_,shared,_) = not shared
+    separate (slot,lbl,shared,_) = if shared then "  " ++ temp slot ++ "=(W)&" ++ nodeName lbl ++ ";\n"
+                                  else allocClosure slot lbl
     -- Closed functions are immutable. Memoize closed applications only
     -- for saturated pure scalar workers: do not retain arbitrary lists,
     -- foreign objects or effectful computations as global roots.
@@ -980,7 +992,7 @@ emitLet dest env bindings binds body = do
       Just (_,LClosure _ LFun [] ps (LWorker False _ Nothing)) -> length ps == n
       _ -> False
     closed _ _ = False
-    fillBind bs (result, LBind _ _ _ captures) = storeFields result (map (resolveCaptured bs) captures)
+    fillBind bs (result,_,_,captures) = storeFields result (map (resolveCaptured bs) captures)
     resolveCaptured bs name = case lookup name bs of
       Just n -> temp n
       Nothing -> error "backend: capture missing from recursive environment"

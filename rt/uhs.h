@@ -417,8 +417,20 @@ static inline W uhs_construct(UhsRT *rt, UhsInfo *info, W *fields) {
   return (W)node;
 }
 
-/* Recursive let groups allocate every cell before installing the captures.
-   The collector must never follow uninitialized slots between allocations. */
+/* Publish all destinations of a small recursive group together. The
+   generated field stores that follow read only frame slots, even for a
+   self reference. No allocation is allowed until all fields are set. */
+void uhs_bind_group(UhsRT *rt, W *slots, UhsInfo *const *infos, size_t count);
+#define UHS_BIND(first,...) do { \
+  UhsInfo *const infos_[] = { __VA_ARGS__ }; \
+  uhs_bind_group(rt,t+(first),infos_,sizeof infos_/sizeof *infos_); \
+} while (0)
+#define UHS_CAPTURE(dst,...) do { \
+  const W captures_[] = { __VA_ARGS__ }; \
+  memcpy(((W *)t[dst])+1,captures_,sizeof captures_); \
+} while (0)
+
+/* For separate allocations the collector may run between cells. */
 static inline W uhs_closure(UhsRT *rt, UhsInfo *info) {
   W *p = (W *)uhs_alloc(rt,1 + info->size);
   p[0] = (W)info;

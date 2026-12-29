@@ -65,13 +65,13 @@ the embedded runtime sources for development.
 
 ### Verified on x86-64 Windows, MinGW GCC 16.1.0
 
-The previous-seed bootstrap and `./build verify` reproduced the 5,200,122-byte
+The previous-seed bootstrap and `./build verify` reproduced the 4,936,709-byte
 C seed. It passed `gcc -std=c99 -pedantic-errors -fsyntax-only bootstrap/uhs.c`.
 All 79 frontend/renamer/type/Core unit tests and both direct runtime and ABI
 tests passed. The C-built compiler passed 13 diagnostics, 82 optimized
 programs and 81 unoptimized programs under GC stress. Only `Fusion` is
 skipped without optimization: its largest range contains 2^64 elements.
-GHC 9.8.4 agreed with this seed on 187 parity cases under the matrix
+GHC 9.8.4 agreed with this seed on 188 parity cases under the matrix
 above and on the four Hackage probes under GC stress. The suite caught
 incorrect prefix-minus binding, broken left sections, lossy Double output,
 escaping and empty-list/tuple rendering errors, invalid entry types, invalid
@@ -92,7 +92,29 @@ literal `float2Double (double2Float 1.1)` GHC 9.8.4 printed `1.1` at -O2
 and `1.100000023841858` at -O0; UHS retained the single-precision rounding
 in both modes. The runtime-input version agrees across the tested builds.
 
-### Reuse short immutable strings between collections
+### Grouped closure reservations
+
+`Emit` can reserve two to eight closures together when all bindings are
+dynamic. Each has its own padded header and update space. All destinations
+are installed before copying any captures, without an intervening allocation.
+Mixed groups with shared statics and large groups retain separate allocations.
+`BindingGroups` and a direct test exercise cycles, variable payload sizes,
+interior references and GC during update. Rebuild the split runtime.
+
+Self-emission on identical sources produced 5,158,951 vs 4,876,695 C bytes
+and allocated 3,710,167,304 vs 3,652,753,192 managed bytes. Three alternating
+release runs per build gave median times of 48.187 vs 45.771 s and peak
+working sets of 250.4 vs 244.4 MiB. The executable grew 47,104 bytes despite
+the smaller C file. `GroupRows` at `z` used 253,403 vs 146,043 reservations
+for the same 9,747,704 bytes. Twelve rotating runs including startup gave
+medians of 83.58/82.82/75.29 ms (`aa1cfcb`/new split `-Os`, GHC `-O2`),
+81.19/76.68/48.00 for `KeepEvents`, 492.51/314.12/170.98 for `IndexedRows`,
+247.25/299.49/184.92 for `LinePieces` and 158.96/156.33/87.14 for `MergeSort`.
+Host load varied substantially. All agreed at `!`, `T` and `z`. The GHC
+build reproduced the seed. Unmodified Koka 3.2.2 passed the native, Node
+and diagnostic checks.
+
+### Reuse short immutable strings between collections (`aa1cfcb`)
 
 The self-emission profile showed 31.8 million cells built by the shared
 unit-copying loop. Complete Char lists of at most 32 elements can now

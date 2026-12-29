@@ -345,6 +345,28 @@ static void check_delayed_calls(UhsRT *rt) {
   rt->frames = frame.next;
 }
 
+/* Mixed sizes and a cycle. After initialization keep just one interior
+   closure; its zero-capture neighbor collects while being updated. */
+static void check_group(UhsRT *rt) {
+  static UhsInfo two = {1000,TAG_FUN,2,3,"captured pair"};
+  static UhsInfo one = {1002,TAG_FUN,1,1,"captured value"};
+  W t[5] = {0};
+  UhsFrame frame = {rt->frames,t,5};
+  rt->frames = &frame;
+  t[0] = uhs_mk_string(rt,"shared");
+  while (rt->hpLim - rt->hp >= 3) (void)uhs_mk_cons(rt,UHS_MKINT(1),uhs_mk_nil(rt));
+  UHS_BIND(1,&one,&two,&i_gc_thunk,&two);
+  UHS_CAPTURE(1,t[2]);
+  UHS_CAPTURE(2,t[1],t[4]);
+  UHS_CAPTURE(4,t[0],t[3]);
+  t[0] = t[1] = t[3] = t[4] = 0;
+  uhs_gc(rt);
+  check(((W *)((W *)t[2])[1])[1] == t[2],"binding group lost its cycle");
+  check(as_int(rt,((W *)((W *)t[2])[2])[2]) == 42,"closed group member update");
+  check(uhs_cmp_string(rt,((W *)((W *)t[2])[2])[1],"shared",0) == 0,"group capture after update");
+  rt->frames = frame.next;
+}
+
 /* Demand a long descending progression, keeping an interior suffix alive
    through collections. The head alone should not reserve a full run. */
 static void check_ranges(UhsRT *rt) {
@@ -779,6 +801,7 @@ int main(int argc, char **argv) {
   check_literal_order(rt);
   check_list_runs(rt);
   check_delayed_calls(rt);
+  check_group(rt);
   check_ranges(rt);
   check_slices(rt);
   check_search(rt);

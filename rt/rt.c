@@ -527,13 +527,33 @@ W uhs_mk_nil(UhsRT *rt) {
 
 /* Each cell in a reservation has its own header. The collector can move
    or discard them independently. Initialize without further allocation. */
-static W *uhs_list_space(UhsRT *rt, size_t extra_words, size_t extra_cells) {
-  W *p = (W *)uhs_alloc(rt,3 + extra_words);
+static W *uhs_reserve(UhsRT *rt, size_t words, size_t cells) {
+  W *p = (W *)uhs_alloc(rt,words);
 #ifdef UHS_STATS
-  uhs_cells += extra_cells;
+  uhs_cells += cells - 1;
 #else
-  (void)extra_cells;
+  (void)cells;
 #endif
+  return p;
+}
+
+void uhs_bind_group(UhsRT *rt, W *slots, UhsInfo *const *infos, size_t count) {
+  /* Match the collector's padding, including a spare update word for
+     closed thunks. The emitter bounds the group to eight closures. */
+  if (!count || count > 8) uhs_die("invalid closure group size");
+  size_t words = 0;
+  for (size_t i = 0; i < count; ++i) words += uhs_node_words(infos[i]);
+  W *p = uhs_reserve(rt,words,count);
+  for (size_t i = 0; i < count; ++i) {
+    p[0] = (W)infos[i];
+    p[1] = 0; /* Also initialize the update word of every closed thunk. */
+    slots[i] = (W)p;
+    p += uhs_node_words(infos[i]);
+  }
+}
+
+static W *uhs_list_space(UhsRT *rt, size_t extra_words, size_t extra_cells) {
+  W *p = uhs_reserve(rt,3 + extra_words,1 + extra_cells);
   p[0] = (W)&uhs_info_cons2;
   return p;
 }
