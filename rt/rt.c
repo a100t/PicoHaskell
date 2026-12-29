@@ -2482,27 +2482,52 @@ static W uhs_b_enum(UhsRT *rt, int label, W a, W b, W c) {
      the tail payload in s[1..3] across boxing and the final allocation. */
   remaining = descending ? (uint64_t)here - (uint64_t)bound
                          : (uint64_t)bound - (uint64_t)here;
+  /* Keep the first demand cheap. On a tail entry the step and bound are
+     already known: emit up to 16 cells without forcing any more inputs.
+     Stop before a boxed head; the continuation can allocate it safely. */
+  uint64_t delta = descending ? 0 - step : step;
+  size_t n = 1;
+  if (label >= L_H_ENUMFROM) {
+    while (n < 16 && step <= remaining) {
+      int64_t next = uhs_bits_to_i64((uint64_t)here + delta);
+      if (kind == 1 && !uhs_imm_fits(next)) break;
+      here = next;
+      remaining -= step;
+      ++n;
+    }
+  }
   if (step <= remaining) {
+    if (!stepped || n > 1) {
+      int64_t next = uhs_bits_to_i64((uint64_t)here + delta);
+      s[1] = kind == 1 ? uhs_mk_int(rt,next) : UHS_MKCHAR(next);
+    }
     if (!stepped) {
-      s[1] = kind == 1 ? uhs_mk_int(rt,here+1) : UHS_MKCHAR(here+1);
       tail = bounded ? &uhs_info_h_enumfromto : &uhs_info_h_enumfrom;
     } else if (step > remaining - step) {
       s[2] = UHS_NIL;
       tail = &uhs_info_cons2;
     } else {
-      uint64_t delta = descending ? 0 - step : step;
       int64_t next = uhs_bits_to_i64((uint64_t)here + delta + delta);
       s[3] = s[2];
       s[2] = kind == 1 ? uhs_mk_int(rt,next) : UHS_MKCHAR(next);
       tail = bounded ? &uhs_info_h_enumfromthento : &uhs_info_h_enumfromthen;
     }
   }
-  W *p = uhs_list_space(rt,tail ? 1+tail->size : 0,tail != NULL);
-  p[1] = s[0];
-  p[2] = tail ? (W)(p+3) : UHS_NIL;
+  W *p = uhs_list_space(rt,3*(n-1) + (tail ? 1+tail->size : 0),n-1 + (tail != NULL));
+  /* Fill backwards from the last code. Only the first head may be boxed. */
+  W *end = p+3*n;
   if (tail) {
-    p[3] = (W)tail;
-    memcpy(p+4,s+1,tail->size * sizeof(W));
+    end[0] = (W)tail;
+    memcpy(end+1,s+1,tail->size * sizeof(W));
+  }
+  W rest = tail ? (W)end : UHS_NIL;
+  while (end != p) {
+    end -= 3;
+    end[0] = (W)&uhs_info_cons2;
+    end[1] = end == p ? s[0] : kind == 1 ? UHS_MKINT(here) : UHS_MKCHAR(here);
+    end[2] = rest;
+    rest = (W)end;
+    here = uhs_bits_to_i64((uint64_t)here - delta);
   }
   rt->frames = frame.next;
   return (W)p;

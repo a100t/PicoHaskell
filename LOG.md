@@ -65,13 +65,13 @@ the embedded runtime sources for development.
 
 ### Verified on x86-64 Windows, MinGW GCC 16.1.0
 
-The previous-seed bootstrap and `./build verify` reproduced the 5,166,923-byte
+The previous-seed bootstrap and `./build verify` reproduced the 5,169,027-byte
 C seed. It passed `gcc -std=c99 -pedantic-errors -fsyntax-only bootstrap/uhs.c`.
 All 79 frontend/renamer/type/Core unit tests and both direct runtime and ABI
 tests passed. The C-built compiler passed 13 diagnostics, 82 optimized
 programs and 81 unoptimized programs under GC stress. Only `Fusion` is
 skipped without optimization: its largest range contains 2^64 elements.
-GHC 9.8.4 agreed with this seed on 181 parity cases under the matrix
+GHC 9.8.4 agreed with this seed on 182 parity cases under the matrix
 above and on the four Hackage probes under GC stress. The suite caught
 incorrect prefix-minus binding, broken left sections, lossy Double output,
 escaping and empty-list/tuple rendering errors, invalid entry types, invalid
@@ -92,7 +92,27 @@ literal `float2Double (double2Float 1.1)` GHC 9.8.4 printed `1.1` at -O2
 and `1.100000023841858` at -O0; UHS retained the single-precision rounding
 in both modes. The runtime-input version agrees across the tested builds.
 
-### Direct comparison tests
+### Bounded runs of Int and Char ranges
+
+`uhs_b_enum` still builds just one cell and its continuation on first
+demand. Subsequent demands can reserve 16 cells at once, stopping before
+a new boxed head or the end of the range. Unsigned distances cover either
+direction and zero steps. `RangeRuns` and the direct runtime test check
+boundaries, open ranges and an interior suffix across collections.
+
+`Strides` at `z` went from 8,480,112 to 3,987,888 managed bytes and
+149,997 to 9,615 reservations. Twelve rotating runs including startup gave
+67.68/36.18/56.06 ms medians (`8a089bd`/new split `-Os`, GHC `-O2`).
+`MergeSort` took 136.83/131.52/67.78 ms, `LinePieces` 274.09/246.81/126.09,
+`RowChecks` 73.08/76.29/37.93 and `Shared` 35.76/35.75/103.97. Outputs
+matched at `!`, `T` and `z`. Short prefixes can leave unused cells:
+self-emission on identical sources allocated 4,173,564,560 vs 4,186,596,176
+bytes. Three alternating release runs per build gave medians of 32.894 vs
+33.173 s and 244.9 vs 244.7 MiB peak. The executable grew 2,048 bytes.
+The GHC-built compiler reproduced the seed. Unmodified Koka 3.2.2 passed
+the native, Node and diagnostic checks. Rebuild the split runtime.
+
+### Direct comparison tests (`8a089bd`)
 
 Branch comparisons and `min`/`max` use `Emit.operand` and re-read movable
 values after comparison. Matching immediate tags allow unsigned comparison

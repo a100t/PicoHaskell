@@ -290,6 +290,28 @@ static void check_list_runs(UhsRT *rt) {
   rt->frames = frame.next;
 }
 
+/* Demand a long descending progression, keeping an interior suffix alive
+   through collections. The head alone should not reserve a full run. */
+static void check_ranges(UhsRT *rt) {
+  W s[2] = {0};
+  UhsFrame frame = {rt->frames,s,2};
+  rt->frames = &frame;
+  rt->ar[0] = UHS_MKINT(1024); rt->ar[1] = UHS_MKINT(1021); rt->ar[2] = UHS_MKINT(-512);
+  size_t before = rt->alloced;
+  s[0] = uhs_call_known(rt,uhs_builtin("enumFromThenTo"),3);
+  check(rt->alloced - before <= 7,"range allocated ahead on first demand");
+  for (int i = 0; i <= 512; ++i) {
+    if (i == 11) s[1] = s[0];
+    if (i % 13 == 0) uhs_gc(rt);
+    check(as_int(rt,list_head(rt,s[0])) == 1024-3*i,"descending range across GC");
+    s[0] = list_tail(rt,s[0]);
+  }
+  check(s[0] == uhs_mk_nil(rt),"range termination");
+  check(rt->alloced - before < 4*513,"range allocated a thunk per cell");
+  check(as_int(rt,list_head(rt,s[1])) == 991,"interior range suffix");
+  rt->frames = frame.next;
+}
+
 /* A shared spine can contain completed updates between cons cells. Force
    GC during the copy, when the collector can shorten those links. */
 static void check_slices(UhsRT *rt) {
@@ -681,6 +703,7 @@ int main(int argc, char **argv) {
   check_strings(rt);
   check_literal_order(rt);
   check_list_runs(rt);
+  check_ranges(rt);
   check_slices(rt);
   check_search(rt);
   check_flatten(rt);
