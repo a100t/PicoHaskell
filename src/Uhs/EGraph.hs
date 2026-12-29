@@ -191,12 +191,14 @@ unpack _ _ _ = Nothing
 
 optimizeModule :: [(String,String)] -> TypeInfo -> [HsDecl] -> CoreModule -> Either String LModule
 optimizeModule prelude (TypeInfo env) ds core@(CoreModule binds cons) = do
-  let optimized = map binding (copies ++ extras ++ binds)
+  let numbered = [numberRows left | not (null zips),left <- [True,False]]
+      optimized = map binding (copies ++ extras ++ binds) ++ numbered
       extracted = CoreModule optimized cons
   converted <- closureConvertWith (Just (demands extracted)) (selectEntry extended ds core optimized) extracted
   pure (guardedFusion pairs converted)
   where
     types = indexNames env
+    zips = [key | (key,"zip") <- prelude,any (\(Bind n _) -> n == key) binds]
     pairs = treeRules types core
     extras = [b | (_,_,b) <- pairs]
     int = TCon "Int"
@@ -384,6 +386,12 @@ optimizeModule prelude (TypeInfo env) ds core@(CoreModule binds cons) = do
     -- testing the next list cell. An unequal bound keeps ordinary equality.
     fuse _ (App (Var "==") lit@(Lit (LString s))) xs = taken s lit xs
     fuse _ (App (Var "==") xs) lit@(Lit (LString s)) = taken s lit xs
+    -- Only an unshared open machine-Int enumeration. A variable could
+    -- name an escaping spine, and Char has a different upper bound.
+    fuse _ (App (Var f) (App (Var "enumFrom") i@(Lit (LInt _)))) xs
+      | f `elem` zips = [call (numberName True) i xs]
+    fuse _ (App (Var f) xs) (App (Var "enumFrom") i@(Lit (LInt _)))
+      | f `elem` zips = [call (numberName False) i xs]
     -- Search only with the exact primitive Eq dictionary. Supply the
     -- module's Maybe constructors rather than assuming fixed runtime tags.
     fuse _ (App (App (Var f) (Var "==")) key) xs | Just name <- lookup f prelude = case name of
@@ -551,6 +559,28 @@ guardedFusion pairs (LModule cs tops cons) = LModule (map attach cs) tops cons
 
 call :: String -> Expr -> Expr -> Expr
 call op x y = App (App (Var op) x) y
+
+-- Share two ordinary lazy producers across all indexed zip sites. Keep
+-- the endpoint test inside the tail. At maxBound a range on the right
+-- still requires inspecting the next left spine before zip can finish.
+numberName :: Bool -> String
+numberName left = if left then "\0numberLeft" else "\0numberRight"
+
+numberRows :: Bool -> Bind
+numberRows left = Bind name (Lam i (Lam xs (Match [Var xs]
+  [Clause [PCon "[]" []] (Body nil),
+   Clause [PCon ":" [PVar x,PVar rest]] (Body (call ":" pair more))])))
+  where
+    name = numberName left
+    i = name ++ ":i"
+    xs = name ++ ":xs"
+    x = name ++ ":x"
+    rest = name ++ ":rest"
+    nil = Var "[]"
+    pair = if left then call "(,)" (Var i) (Var x) else call "(,)" (Var x) (Var i)
+    stop = if left then nil else call "seq" (Var rest) nil
+    next = call name (call "+" (Var i) (Lit (LInt 1))) (Var rest)
+    more = Match [Var i] [Clause [PLit (LInt maxBound)] (Body stop),Clause [PWild] (Body next)]
 
 -- Only Int primitives have these names. In particular x*0, x-x and x==x
 -- may not discard bottom, and no arithmetic rule may reassociate floats.

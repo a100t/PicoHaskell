@@ -65,13 +65,13 @@ the embedded runtime sources for development.
 
 ### Verified on x86-64 Windows, MinGW GCC 16.1.0
 
-The previous-seed bootstrap and `./build verify` reproduced the 5,169,027-byte
+The previous-seed bootstrap and `./build verify` reproduced the 5,179,930-byte
 C seed. It passed `gcc -std=c99 -pedantic-errors -fsyntax-only bootstrap/uhs.c`.
 All 79 frontend/renamer/type/Core unit tests and both direct runtime and ABI
 tests passed. The C-built compiler passed 13 diagnostics, 82 optimized
 programs and 81 unoptimized programs under GC stress. Only `Fusion` is
 skipped without optimization: its largest range contains 2^64 elements.
-GHC 9.8.4 agreed with this seed on 182 parity cases under the matrix
+GHC 9.8.4 agreed with this seed on 183 parity cases under the matrix
 above and on the four Hackage probes under GC stress. The suite caught
 incorrect prefix-minus binding, broken left sections, lossy Double output,
 escaping and empty-list/tuple rendering errors, invalid entry types, invalid
@@ -92,7 +92,26 @@ literal `float2Double (double2Float 1.1)` GHC 9.8.4 printed `1.1` at -O2
 and `1.100000023841858` at -O0; UHS retained the single-precision rounding
 in both modes. The runtime-input version agrees across the tested builds.
 
-### Bounded runs of Int and Char ranges
+### Numbering lists without an index spine
+
+For the embedded `zip`, the graph offers a lazy Core producer when either
+input is a direct open Int range with a literal start. The pair constructor
+is visible to the backend. Two helpers cover both orientations. When the
+counter reaches `maxBound`, only a range on the right requires checking
+the other input's next cell. `NumberedRows` tests that distinction, shared
+rows, exceptions, local shadowing, Char and Integer fallbacks.
+
+`IndexedRows` at `z` allocated 27,173,496 vs 18,243,408 bytes and needed
+20 vs 14 collections. Twelve rotating runs including startup gave medians
+of 162.09/130.88/68.57 ms (`15ed4fb`/new split `-Os`, GHC `-O2`), with
+38.12/39.92/61.05 ms on `Strides` and 148.02/148.50/74.14 on `MergeSort`.
+All agreed at `!`, `T` and `z`. Self-emission on identical final sources
+allocated 4,204,355,344 vs 4,173,069,000 bytes. Three alternating release
+runs per build gave medians of 30.205 vs 32.904 s and 248.0 vs 245.1 MiB
+peak. The compiler grew 12,288 bytes. The GHC build reproduced the seed;
+unmodified Koka 3.2.2 passed the native, Node and diagnostic checks.
+
+### Bounded runs of Int and Char ranges (`15ed4fb`)
 
 `uhs_b_enum` still builds just one cell and its continuation on first
 demand. Subsequent demands can reserve 16 cells at once, stopping before
