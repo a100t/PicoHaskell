@@ -449,6 +449,11 @@ optimizeModule prelude (TypeInfo env) ds core@(CoreModule binds cons) = do
       [(view,max 0 k) | Just (RangeView view) <- [lookup n env]]
     range _ e = [(view,0) | Just view <- [rangeMap e]]
     consumer (Var "length") (App (Var "reverse") xs) = [App (Var "length") xs]
+    -- Keep only the requested suffix. Do not look through a shared
+    -- reverse binding: other consumers may need its entire result.
+    consumer (App (Var f) n) (App (Var "reverse") xs)
+      | lookup f prelude == Just "take" = [call "\0reverseTake" n xs]
+    consumer (Var "head") (App (Var "reverse") xs) = [App (Var "\0reverseHead") xs]
     consumer (Var "length") (App (Var f) x) = [App (Var k) x | Just (k,_) <- [findName f measures]]
     consumer (Var "length") (App (App (Var "map") _) xs) = [App (Var "length") xs]
     consumer (Var "length") (App (App (Var "filter") p) xs) = [call "\0countIf" p xs]

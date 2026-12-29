@@ -606,6 +606,7 @@ enum {
   L_LIST_LOOKUP, L_LOOKUP_SUFFIX, L_LIST_ELEM, L_LIST_NOT_ELEM,
   L_LIST_ANY, L_LIST_ALL, L_PACKED_ANY, L_PACKED_ALL,
   L_LIST_TAKE_WHILE, L_LIST_DROP_WHILE, L_LENGTH_WHILE, L_PACKED_WHILE,
+  L_REVERSE_TAKE, L_REVERSE_HEAD,
 
   L_H_APPEND = 200, L_H_APPLY, L_H_MAP, L_H_FILTER, L_H_CONCAT,
   L_H_CONCATMAP, L_H_FOLDR, L_H_ENUMFROM, L_H_ENUMFROMTO,
@@ -731,6 +732,8 @@ UHS_STATIC_FUN(listTakeWhile, L_LIST_TAKE_WHILE, 2, "listTakeWhile");
 UHS_STATIC_FUN(listDropWhile, L_LIST_DROP_WHILE, 2, "listDropWhile");
 UHS_STATIC_FUN(lengthWhile, L_LENGTH_WHILE, 2, "lengthWhile");
 UHS_STATIC_FUN(packedWhile, L_PACKED_WHILE, 2, "packedWhile");
+UHS_STATIC_FUN(reverseTake, L_REVERSE_TAKE, 2, "reverseTake");
+UHS_STATIC_FUN(reverseHead, L_REVERSE_HEAD, 1, "reverseHead");
 UHS_STATIC_FUN(listLast, L_LIST_LAST, 1, "listLast");
 UHS_STATIC_FUN(listLookup, L_LIST_LOOKUP, 4, "listLookup");
 UHS_STATIC_FUN(lookupSuffix, L_LOOKUP_SUFFIX, 2, "lookupSuffix");
@@ -3793,12 +3796,33 @@ static W uhs_runtime_invoke(UhsRT *rt, int label, W node, int argc, W *argv) {
       result = uhs_mk_int(rt,uhs_bits_to_i64(count));
       break;
     }
+    case L_REVERSE_TAKE: {
+      /* A positive take demands the entire spine of reverse, but none
+         of its heads. Keep b at most k cells behind the leading cursor
+         c. Only revisit cells that c has already evaluated. */
+      if (argv == rt->ar) rt->ar[1] = 0;
+      int64_t k = uhs_expect_int(rt,a);
+      if (k <= 0) { result = UHS_NIL; break; }
+      c = b;
+      for (;;) {
+        int tag = uhs_match_tag(rt,&c);
+        if (tag == 3) break;
+        if (tag != 2) uhs_die("reverse: expected list");
+        if (k) --k;
+        else b = ((W *)uhs_eval(rt,b))[2];
+        c = ((W *)c)[2];
+      }
+      W suffix = b;
+      b = 0; /* Let reverse release each copied input cell. */
+      result = uhs_b_reverse(rt,suffix);
+      break;
+    }
     case L_LIST_DROP: case L_LENGTH_TAKE: case L_LAST_TAKE:
-    case L_LENGTH: case L_LIST_LAST: {
+    case L_LENGTH: case L_LIST_LAST: case L_REVERSE_HEAD: {
       /* The cursor and the most recent head live in rooted slots b and c.
          Drop returns the untouched suffix. Only last needs a head at all. */
       int bounded = argc == 2;
-      int last = label == L_LAST_TAKE || label == L_LIST_LAST;
+      int last = label == L_LAST_TAKE || label == L_LIST_LAST || label == L_REVERSE_HEAD;
       if (!bounded) { b = a; a = 0; }
       /* Release the initial spine before entering any lazy tails. */
       if (argv == rt->ar) rt->ar[bounded ? 1 : 0] = 0;
@@ -3813,7 +3837,7 @@ static W uhs_runtime_invoke(UhsRT *rt, int label, W node, int argc, W *argv) {
         b = ((W *)b)[2];
         ++count;
       }
-      if (last && !c) uhs_die("last: empty list");
+      if (last && !c) uhs_die(label == L_REVERSE_HEAD ? "head: empty list" : "last: empty list");
       result = last ? c : label == L_LIST_DROP ? b : uhs_mk_int(rt,uhs_bits_to_i64(count));
       break;
     }

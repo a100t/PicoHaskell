@@ -65,13 +65,13 @@ the embedded runtime sources for development.
 
 ### Verified on x86-64 Windows, MinGW GCC 16.1.0
 
-The previous-seed bootstrap and `./build verify` reproduced the 5,191,174-byte
+The previous-seed bootstrap and `./build verify` reproduced the 5,197,709-byte
 C seed. It passed `gcc -std=c99 -pedantic-errors -fsyntax-only bootstrap/uhs.c`.
 All 79 frontend/renamer/type/Core unit tests and both direct runtime and ABI
 tests passed. The C-built compiler passed 13 diagnostics, 82 optimized
 programs and 81 unoptimized programs under GC stress. Only `Fusion` is
 skipped without optimization: its largest range contains 2^64 elements.
-GHC 9.8.4 agreed with this seed on 184 parity cases under the matrix
+GHC 9.8.4 agreed with this seed on 185 parity cases under the matrix
 above and on the four Hackage probes under GC stress. The suite caught
 incorrect prefix-minus binding, broken left sections, lossy Double output,
 escaping and empty-list/tuple rendering errors, invalid entry types, invalid
@@ -92,7 +92,33 @@ literal `float2Double (double2Float 1.1)` GHC 9.8.4 printed `1.1` at -O2
 and `1.100000023841858` at -O0; UHS retained the single-precision rounding
 in both modes. The runtime-input version agrees across the tested builds.
 
-### Predicate prefixes on lists and packed input
+### Reverse only the requested suffix
+
+For `take k (reverse xs)` the graph can select two rooted cursors. A
+nonpositive limit ignores `xs`. Otherwise the first cursor traverses the
+spine and the second follows at most `k` cells behind. Only that suffix
+is reversed. `head (reverse xs)` uses the last-element scan with the
+original empty-list diagnostic. Neither rule opens a shared reversal.
+`ReverseWindow` and the direct runtime test cover exceptions, skipped
+heads, extreme limits and the number of copied cells. Rebuild the split
+runtime to use the new entries.
+
+At `z`, `RecentSamples` allocated 20,816,600 vs 14,375,936 managed bytes
+and copied 31,143,680 vs 9,160 bytes during GC. `LinePieces` allocated
+42,383,472 vs 30,939,448 bytes. Twelve rotating runs including startup gave
+medians of 100.93/26.69/77.43 ms for `RecentSamples`, 253.06/183.89/132.66
+for `LinePieces` and 38.19/35.31/62.52 for `Strides` (`bf844bd`/new split
+`-Os`, GHC `-O2`). All three agreed at `!`, `T` and `z`.
+
+Self-emission on identical final sources allocated 4,179,111,464 vs
+4,177,638,464 bytes. Three alternating release runs per build gave medians
+of 31.251 vs 31.918 s and 288.5 vs 246.3 MiB peak. The stats builds used
+144 vs 96 MiB final semispaces and collected 212 vs 220 times, so the peak
+difference depends on heap growth thresholds. The executable grew 5,120
+bytes to 4,376,576. The GHC-built compiler reproduced the seed. Unmodified
+Koka 3.2.2 passed the native, Node and diagnostic checks.
+
+### Predicate prefixes on lists and packed input (`bf844bd`)
 
 The embedded `takeWhile` shares the lazy filter step but stops at the
 first rejection. `dropWhile` retains that cell across the predicate call
