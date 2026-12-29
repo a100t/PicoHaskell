@@ -286,6 +286,8 @@ optimizeModule prelude (TypeInfo env) ds core@(CoreModule binds cons) = do
     binding (Bind n e) = Bind n (case (lookup n prelude,e) of
       (Just "take",Lam k (Lam xs _)) -> Lam k (Lam xs (call "\0listTake" (Var k) (Var xs)))
       (Just "drop",Lam k (Lam xs _)) -> Lam k (Lam xs (call "\0listDrop" (Var k) (Var xs)))
+      (Just "takeWhile",Lam p (Lam xs _)) -> Lam p (Lam xs (call "\0listTakeWhile" (Var p) (Var xs)))
+      (Just "dropWhile",Lam p (Lam xs _)) -> Lam p (Lam xs (call "\0listDropWhile" (Var p) (Var xs)))
       (Just "last",Lam xs _) -> Lam xs (App (Var "\0listLast") (Var xs))
       _ -> opt [] e)
     clause env (Clause ps r) = Clause ps (case r of
@@ -464,7 +466,9 @@ optimizeModule prelude (TypeInfo env) ds core@(CoreModule binds cons) = do
     consumer (Var "null") (App (App (Var "filter") p) xs) = [App (Var "not") (call "\0listAny" p xs)]
     consumer (App (Var "\0listAny") p) xs = [call "\0packedAny" p x | x <- unpacked xs]
     consumer (App (Var "\0listAll") p) xs = [call "\0packedAll" p x | x <- unpacked xs]
+    consumer (App (Var "\0lengthWhile") p) xs = [call "\0packedWhile" p x | x <- unpacked xs]
     consumer (Var f) (App (App (Var g) n) xs)
+      | f == "length" && lookup g prelude == Just "takeWhile" = [call "\0lengthWhile" n xs]
       | f == "length" && lookup g prelude == Just "take" = [call "\0lengthTake" n xs]
       | lookup f prelude == Just "last" && lookup g prelude == Just "take" = [call "\0lastTake" n xs]
     consumer (Var "length") (App (App (Var "enumFromTo") a) b) = [call "\0rangeLength" a b]

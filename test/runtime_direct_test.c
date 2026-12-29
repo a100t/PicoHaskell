@@ -21,6 +21,7 @@ static W f_chunk[1] = { (W)&i_chunk };
 extern W uhs_fun_sumPacked[], uhs_fun_productPacked[], uhs_fun_countPacked[], uhs_fun_foldPacked[];
 extern W uhs_fun_foldMap[];
 extern W uhs_fun_listTake[], uhs_fun_listDrop[], uhs_fun_listLast[], uhs_fun_lengthTake[];
+extern W uhs_fun_listDropWhile[], uhs_fun_lengthWhile[];
 extern W uhs_fun_listLookup[], uhs_fun_lookupSuffix[], uhs_fun_listElem[], uhs_fun_listNotElem[];
 static UhsInfo i_pair = { 0, 7, 2, 2, "test-pair" };
 static UhsInfo i_false = { 0, 4, 0, 0, "False" };
@@ -342,6 +343,17 @@ static void check_slices(UhsRT *rt) {
   check(s[3] == uhs_mk_nil(rt),"take stops at cut");
   check(as_int(rt,apply1(rt,(W)uhs_fun_listLast,s[0])) == 65,"take changed the original list");
   check(as_int(rt,list_head(rt,s[1])) == 64,"shared drop suffix");
+
+  /* An odd key stops the scan. Neither the length nor the shared suffix
+     needs a copy of the accepted prefix or access to the rejected tail. */
+  s[0] = uhs_mk_cons(rt,UHS_MKINT(3),uhs_builtin("undefined"));
+  s[1] = uhs_mk_cons(rt,UHS_MKINT(2),s[0]);
+  rt->ar[0] = (W)f_even; rt->ar[1] = s[1];
+  before = rt->alloced;
+  check(as_int(rt,uhs_call_known(rt,(W)uhs_fun_lengthWhile,2)) == 1,"predicate prefix length");
+  rt->ar[0] = (W)f_even; rt->ar[1] = s[1];
+  W rejected = uhs_call_known(rt,(W)uhs_fun_listDropWhile,2);
+  check(rejected == s[0] && rt->alloced == before,"dropWhile shares first rejection");
   rt->frames = frame.next;
 }
 

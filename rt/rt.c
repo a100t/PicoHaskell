@@ -605,11 +605,12 @@ enum {
   L_LIST_TAKE, L_LIST_DROP, L_LIST_LAST, L_LENGTH_TAKE,
   L_LIST_LOOKUP, L_LOOKUP_SUFFIX, L_LIST_ELEM, L_LIST_NOT_ELEM,
   L_LIST_ANY, L_LIST_ALL, L_PACKED_ANY, L_PACKED_ALL,
+  L_LIST_TAKE_WHILE, L_LIST_DROP_WHILE, L_LENGTH_WHILE, L_PACKED_WHILE,
 
   L_H_APPEND = 200, L_H_APPLY, L_H_MAP, L_H_FILTER, L_H_CONCAT,
   L_H_CONCATMAP, L_H_FOLDR, L_H_ENUMFROM, L_H_ENUMFROMTO,
   L_H_ENUMFROMTHEN, L_H_ENUMFROMTHENTO,
-  L_H_APPLY2, L_H_TAKE,
+  L_H_APPLY2, L_H_TAKE, L_H_TAKE_WHILE,
 
   L_H_IO_PRINT = 300, L_H_IO_PUTSTR, L_H_IO_PUTSTRLN, L_H_IO_PUTCHAR,
   L_H_IO_RETURN, L_H_IO_BIND, L_H_IO_THEN, L_H_IO_FMAP,
@@ -726,6 +727,10 @@ UHS_STATIC_FUN(lastTake, L_LAST_TAKE, 2, "lastTake");
 UHS_STATIC_FUN(lengthTake, L_LENGTH_TAKE, 2, "lengthTake");
 UHS_STATIC_FUN(listTake, L_LIST_TAKE, 2, "listTake");
 UHS_STATIC_FUN(listDrop, L_LIST_DROP, 2, "listDrop");
+UHS_STATIC_FUN(listTakeWhile, L_LIST_TAKE_WHILE, 2, "listTakeWhile");
+UHS_STATIC_FUN(listDropWhile, L_LIST_DROP_WHILE, 2, "listDropWhile");
+UHS_STATIC_FUN(lengthWhile, L_LENGTH_WHILE, 2, "lengthWhile");
+UHS_STATIC_FUN(packedWhile, L_PACKED_WHILE, 2, "packedWhile");
 UHS_STATIC_FUN(listLast, L_LIST_LAST, 1, "listLast");
 UHS_STATIC_FUN(listLookup, L_LIST_LOOKUP, 4, "listLookup");
 UHS_STATIC_FUN(lookupSuffix, L_LOOKUP_SUFFIX, 2, "lookupSuffix");
@@ -882,6 +887,7 @@ static UhsInfo uhs_info_h_apply2 = { L_H_APPLY2, TAG_THUNK, 3, 0, "apply2-thunk"
 static UhsInfo uhs_info_h_map = { L_H_MAP, TAG_THUNK, 2, 0, "map-tail" };
 static UhsInfo uhs_info_h_filter = { L_H_FILTER, TAG_THUNK, 2, 0, "filter-tail" };
 static UhsInfo uhs_info_h_take = { L_H_TAKE, TAG_THUNK, 2, 0, "take-tail" };
+static UhsInfo uhs_info_h_take_while = { L_H_TAKE_WHILE, TAG_THUNK, 2, 0, "takeWhile-tail" };
 static UhsInfo uhs_info_h_concat = { L_H_CONCAT, TAG_THUNK, 1, 0, "concat-tail" };
 static UhsInfo uhs_info_h_concatmap = { L_H_CONCATMAP, TAG_THUNK, 2, 0, "concatMap-tail" };
 static UhsInfo uhs_info_h_foldr = { L_H_FOLDR, TAG_THUNK, 3, 0, "foldr-tail" };
@@ -2085,6 +2091,7 @@ static W uhs_list_step(UhsRT *rt, UhsInfo *op, W xs, W arg) {
   UhsFrame frame = {rt->frames,s,2};
   int append = op == &uhs_info_h_append, map = op == &uhs_info_h_map;
   int take = op == &uhs_info_h_take, filter = op == &uhs_info_h_filter;
+  int prefix = op == &uhs_info_h_take_while;
   rt->frames = &frame;
   int64_t count = take ? uhs_expect_int(rt,s[1]) : 0;
   if (take && count <= 0) {
@@ -2098,14 +2105,18 @@ static W uhs_list_step(UhsRT *rt, UhsInfo *op, W xs, W arg) {
       return append ? s[1] : UHS_NIL;
     }
     if (tag != 2) uhs_die(append ? "++: expected list" : map ? "map: expected list" :
-                          take ? "take: expected list" : "filter: expected list");
-    if (!filter || uhs_expect_bool(rt,uhs_apply(rt,s[1],((W *)s[0])[1]))) break;
+                          take ? "take: expected list" : prefix ? "takeWhile: expected list" : "filter: expected list");
+    if (!(filter || prefix) || uhs_expect_bool(rt,uhs_apply(rt,s[1],((W *)s[0])[1]))) break;
+    if (prefix) {
+      rt->frames = frame.next;
+      return UHS_NIL;
+    }
     s[0] = ((W *)s[0])[2];
   }
   /* At most 16 output nodes plus one continuation. Map still delays each
-     head independently. Filter must ask its predicate before copying more. */
+     head independently. A predicate may inspect only the demanded cell. */
   int last;
-  size_t limit = filter ? 1 : map ? 8 : 16;
+  size_t limit = filter || prefix ? 1 : map ? 8 : 16;
   if (take && count < (int64_t)limit) limit = (size_t)count;
   size_t n = uhs_cons_run(s[0],limit,&last);
   if (take) {
@@ -3758,6 +3769,30 @@ static W uhs_runtime_invoke(UhsRT *rt, int label, W node, int argc, W *argv) {
     case L_FLAT_LENGTH: result = uhs_count(rt,0,a,b); break;
     case L_LIST_TAKE: result = uhs_list_step(rt,&uhs_info_h_take,b,a); break;
     case L_H_TAKE: result = uhs_list_step(rt,&uhs_info_h_take,((W *)node)[2],((W *)node)[1]); break;
+    case L_LIST_TAKE_WHILE: result = uhs_list_step(rt,&uhs_info_h_take_while,b,a); break;
+    case L_H_TAKE_WHILE: result = uhs_list_step(rt,&uhs_info_h_take_while,((W *)node)[2],((W *)node)[1]); break;
+    case L_LIST_DROP_WHILE:
+      /* The first rejected cell is the result. Keep it rooted through
+         the predicate call and do not inspect its tail on failure. */
+      if (argv == rt->ar) rt->ar[1] = 0;
+      for (;;) {
+        int tag = uhs_match_tag(rt,&b);
+        if (tag == 3) break;
+        if (tag != 2) uhs_die("dropWhile: expected list");
+        if (!uhs_expect_bool(rt,uhs_apply(rt,a,((W *)b)[1]))) break;
+        b = ((W *)b)[2];
+      }
+      result = b;
+      break;
+    case L_LENGTH_WHILE: case L_PACKED_WHILE: {
+      UhsPacked input = {0};
+      uint64_t count = 0;
+      if (argv == rt->ar) rt->ar[1] = 0;
+      if (label == L_PACKED_WHILE) input = uhs_packed_input(rt,&b);
+      while (uhs_next_input(rt,&input,&b,&c) && uhs_expect_bool(rt,uhs_apply(rt,a,c))) ++count;
+      result = uhs_mk_int(rt,uhs_bits_to_i64(count));
+      break;
+    }
     case L_LIST_DROP: case L_LENGTH_TAKE: case L_LAST_TAKE:
     case L_LENGTH: case L_LIST_LAST: {
       /* The cursor and the most recent head live in rooted slots b and c.

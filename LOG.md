@@ -65,13 +65,13 @@ the embedded runtime sources for development.
 
 ### Verified on x86-64 Windows, MinGW GCC 16.1.0
 
-The previous-seed bootstrap and `./build verify` reproduced the 5,179,930-byte
+The previous-seed bootstrap and `./build verify` reproduced the 5,191,174-byte
 C seed. It passed `gcc -std=c99 -pedantic-errors -fsyntax-only bootstrap/uhs.c`.
 All 79 frontend/renamer/type/Core unit tests and both direct runtime and ABI
 tests passed. The C-built compiler passed 13 diagnostics, 82 optimized
 programs and 81 unoptimized programs under GC stress. Only `Fusion` is
 skipped without optimization: its largest range contains 2^64 elements.
-GHC 9.8.4 agreed with this seed on 183 parity cases under the matrix
+GHC 9.8.4 agreed with this seed on 184 parity cases under the matrix
 above and on the four Hackage probes under GC stress. The suite caught
 incorrect prefix-minus binding, broken left sections, lossy Double output,
 escaping and empty-list/tuple rendering errors, invalid entry types, invalid
@@ -92,7 +92,26 @@ literal `float2Double (double2Float 1.1)` GHC 9.8.4 printed `1.1` at -O2
 and `1.100000023841858` at -O0; UHS retained the single-precision rounding
 in both modes. The runtime-input version agrees across the tested builds.
 
-### Numbering lists without an index spine
+### Predicate prefixes on lists and packed input
+
+The embedded `takeWhile` shares the lazy filter step but stops at the
+first rejection. `dropWhile` retains that cell across the predicate call
+and returns it unchanged. The graph can count an unshared `takeWhile`
+prefix directly, including over unpacked bytes or Unicode text. `WhileScans`
+and the runtime test cover short circuits, ignored heads, collecting
+predicates, shared suffixes and local shadowing. Rebuild the split runtime.
+
+`TokenWidths` at `z` allocated 49,650,904 vs 3,324,608 bytes, with 23 vs
+one collection. Twelve rotating runs including startup gave medians of
+79.55/49.44/39.74 ms (`5a65bf9`/new split `-Os`, GHC `-O2`), 75.79/77.13/75.43
+on `CommandTags` and 17.18/19.20/33.19 on `ByteWindows`. All agreed at
+`!`, `T` and `z`. Self-emission on identical sources allocated 4,178,148,552
+vs 4,174,113,968 bytes; three alternating release runs per compiler gave
+medians of 31.492 vs 32.668 s and 245.8 MiB peak for both. The executable
+grew 9,216 bytes. The GHC build reproduced the seed. Unmodified Koka
+3.2.2 passed the native, Node and diagnostic checks.
+
+### Numbering lists without an index spine (`5a65bf9`)
 
 For the embedded `zip`, the graph offers a lazy Core producer when either
 input is a direct open Int range with a literal start. The pair constructor
