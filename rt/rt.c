@@ -979,6 +979,14 @@ static W uhs_file_failure(UhsRT *rt, int err) {
 
 static W uhs_runtime_invoke(UhsRT *rt, int label, W node, int argc, W *argv);
 
+/* Both operands are already prepared. Publish them together before any
+   allocation, including the fallback that enters an unknown function. */
+static W uhs_apply2(UhsRT *rt, W f, W x, W y, int tail) {
+  rt->ar[0] = x;
+  rt->ar[1] = y;
+  return uhs_apply_many(rt,f,2,tail);
+}
+
 static W uhs_call(UhsRT *rt, int label, W node, int argc, W *argv) {
   W *old_arp = rt->arp;
   int from_thunk = argc == 0;
@@ -987,7 +995,16 @@ static W uhs_call(UhsRT *rt, int label, W node, int argc, W *argv) {
        before allocating. Saturated tail calls need no intermediate PAP. */
     rt->node = (W *)node;
     rt->arp = argv;
-    rt->val = label > 0 && label < 1000
+    /* A deferred application is already a tail transfer. Its entry is
+       blackholed: read all fields before the first possible collection. */
+    if (label == L_H_APPLY) {
+      rt->tail_fn = rt->node[1];
+      rt->tail_arg = rt->node[2];
+      rt->tail_call = 1;
+      rt->val = 0;
+    } else if (label == L_H_APPLY2) {
+      rt->val = uhs_apply2(rt,rt->node[1],rt->node[2],rt->node[3],1);
+    } else rt->val = label > 0 && label < 1000
         ? uhs_runtime_invoke(rt, label, node, argc, argv)
         : uhs_invoke(rt, label, node, argc, argv);
     if (!rt->tail_call) break;
@@ -2201,8 +2218,8 @@ static int uhs_fold_forces_tail(UhsRT *rt, W f) {
 /* Store the untouched heads as GC roots, then reduce from the right with
    a bounded C stack. This is only called for nonempty spines. */
 static W uhs_strict_foldr(UhsRT *rt, W f, W z, W xs) {
-  W slots[4] = {f,z,xs,0};
-  UhsFrame roots = {rt->frames,slots,4};
+  W slots[3] = {f,z,xs};
+  UhsFrame roots = {rt->frames,slots,3};
   UhsFrame heads = {&roots,NULL,0};
   size_t capacity = 0;
   rt->frames = &heads;
@@ -2223,8 +2240,7 @@ static W uhs_strict_foldr(UhsRT *rt, W f, W z, W xs) {
   }
   while (heads.count) {
     slots[1] = uhs_eval(rt,slots[1]);
-    slots[3] = uhs_apply(rt,slots[0],heads.slots[--heads.count]);
-    slots[1] = uhs_apply(rt,slots[3],slots[1]);
+    slots[1] = uhs_apply2(rt,slots[0],heads.slots[--heads.count],slots[1],0);
   }
   rt->frames = roots.next;
   free(heads.slots);
@@ -2271,17 +2287,8 @@ static W uhs_b_foldr(UhsRT *rt, W f, W z, W xs) {
       uhs_pop_root(rt,&rf);
       return result;
     }
-    W h = ((W *)xs)[1], rest, partial;
-    UhsRoot rh, rr, rp;
-    uhs_push_root(rt, &rh, &h);
-    rest = uhs_make_node(rt, &uhs_info_h_foldr, 3, f, z, ((W *)xs)[2]);
-    uhs_push_root(rt, &rr, &rest);
-    partial = uhs_apply(rt, f, h);
-    uhs_push_root(rt, &rp, &partial);
-    result = uhs_apply(rt, partial, rest);
-    uhs_pop_root(rt, &rp);
-    uhs_pop_root(rt, &rr);
-    uhs_pop_root(rt, &rh);
+    W rest = uhs_make_node(rt, &uhs_info_h_foldr, 3, f, z, ((W *)xs)[2]);
+    result = uhs_apply2(rt,f,((W *)xs)[1],rest,0);
   } else {
     uhs_die("foldr: expected list");
     result = 0;
@@ -3710,14 +3717,7 @@ static W uhs_runtime_invoke(UhsRT *rt, int label, W node, int argc, W *argv) {
       break;
     case L_ID: result = a; break;
     case L_CONST: result = a; break;
-    case L_FLIP: {
-      W partial = uhs_apply(rt, a, c);
-      UhsRoot rp;
-      uhs_push_root(rt, &rp, &partial);
-      result = uhs_apply(rt, partial, b);
-      uhs_pop_root(rt, &rp);
-      break;
-    }
+    case L_FLIP: result = uhs_apply2(rt,a,c,b,0); break;
     case L_COMPOSE: {
       W inner = uhs_make_node(rt, &uhs_info_h_apply, 2, b, c, 0);
       UhsRoot ri;
@@ -4058,23 +4058,6 @@ static W uhs_runtime_invoke(UhsRT *rt, int label, W node, int argc, W *argv) {
       break;
 
     case L_H_APPEND: result = uhs_b_append(rt, ((W *)node)[1], ((W *)node)[2]); break;
-    case L_H_APPLY:
-      rt->tail_fn = ((W *)node)[1];
-      rt->tail_arg = ((W *)node)[2];
-      rt->tail_call = 1;
-      break;
-    case L_H_APPLY2:
-      a = ((W *)node)[1]; b = ((W *)node)[2]; c = ((W *)node)[3];
-      if (uhs_info_at((W *)a)->tag == TAG_FUN && uhs_info_at((W *)a)->arity == 2) {
-        rt->tail_fn = a;
-        rt->ar[0] = b; rt->ar[1] = c;
-        rt->tail_call = 2;
-      } else {
-        rt->tail_fn = uhs_apply(rt,a,b);
-        rt->tail_arg = c;
-        rt->tail_call = 1;
-      }
-      break;
     case L_H_MAP: result = uhs_b_map(rt, ((W *)node)[1], ((W *)node)[2]); break;
     case L_H_FILTER: result = uhs_b_filter(rt, ((W *)node)[1], ((W *)node)[2]); break;
     case L_H_FOLDR:

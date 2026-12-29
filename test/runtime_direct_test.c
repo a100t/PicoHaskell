@@ -292,6 +292,33 @@ static void check_list_runs(UhsRT *rt) {
   rt->frames = frame.next;
 }
 
+/* Delay calls that complete a PAP, produce one, and apply a unary result.
+   The function-valued thunk collects and overwrites its argument array. */
+static void check_delayed_calls(UhsRT *rt) {
+  W s[3] = {0};
+  UhsFrame frame = {rt->frames,s,3};
+  rt->frames = &frame;
+  s[0] = uhs_apply(rt,(W)f_sum3,UHS_MKINT(10));
+  s[1] = uhs_defer(rt,s[0],UHS_MKINT(12),UHS_MKINT(20));
+  size_t before = rt->alloced;
+  check(as_int(rt,s[1]) == 42 && before == rt->alloced,"deferred PAP merge allocated");
+  s[1] = uhs_defer(rt,uhs_builtin("id"),(W)f_even,UHS_MKINT(12));
+  check(bool_value(rt,s[1]),"deferred oversaturation");
+  s[0] = uhs_closure(rt,&i_gc_fun);
+  s[1] = uhs_defer(rt,s[0],UHS_MKINT(12),UHS_MKINT(20));
+  s[2] = uhs_eval(rt,s[1]);
+  uhs_gc(rt);
+  check(uhs_eval(rt,s[1]) == s[2],"deferred partial application not shared");
+  check(as_int(rt,uhs_apply(rt,s[2],UHS_MKINT(10))) == 42,"deferred arguments across GC");
+
+  s[0] = uhs_mk_cons(rt,UHS_MKINT(9),uhs_builtin("undefined"));
+  rt->ar[0] = uhs_builtin("const"); rt->ar[1] = uhs_builtin("undefined"); rt->ar[2] = s[0];
+  before = rt->alloced;
+  W result = uhs_call_known(rt,uhs_builtin("foldr"),3);
+  check(as_int(rt,result) == 9 && rt->alloced - before <= 4,"foldr allocated an intermediate PAP");
+  rt->frames = frame.next;
+}
+
 /* Demand a long descending progression, keeping an interior suffix alive
    through collections. The head alone should not reserve a full run. */
 static void check_ranges(UhsRT *rt) {
@@ -724,6 +751,7 @@ int main(int argc, char **argv) {
   check_strings(rt);
   check_literal_order(rt);
   check_list_runs(rt);
+  check_delayed_calls(rt);
   check_ranges(rt);
   check_slices(rt);
   check_search(rt);

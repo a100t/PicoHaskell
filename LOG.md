@@ -65,13 +65,13 @@ the embedded runtime sources for development.
 
 ### Verified on x86-64 Windows, MinGW GCC 16.1.0
 
-The previous-seed bootstrap and `./build verify` reproduced the 5,197,709-byte
+The previous-seed bootstrap and `./build verify` reproduced the 5,196,857-byte
 C seed. It passed `gcc -std=c99 -pedantic-errors -fsyntax-only bootstrap/uhs.c`.
 All 79 frontend/renamer/type/Core unit tests and both direct runtime and ABI
 tests passed. The C-built compiler passed 13 diagnostics, 82 optimized
 programs and 81 unoptimized programs under GC stress. Only `Fusion` is
 skipped without optimization: its largest range contains 2^64 elements.
-GHC 9.8.4 agreed with this seed on 185 parity cases under the matrix
+GHC 9.8.4 agreed with this seed on 186 parity cases under the matrix
 above and on the four Hackage probes under GC stress. The suite caught
 incorrect prefix-minus binding, broken left sections, lossy Double output,
 escaping and empty-list/tuple rendering errors, invalid entry types, invalid
@@ -92,7 +92,29 @@ literal `float2Double (double2Float 1.1)` GHC 9.8.4 printed `1.1` at -O2
 and `1.100000023841858` at -O0; UHS retained the single-precision rounding
 in both modes. The runtime-input version agrees across the tested builds.
 
-### Reverse only the requested suffix
+### Delayed applications and two-argument callbacks
+
+The call trampoline handles delayed unary and binary applications directly.
+`foldr` and `flip` pass both arguments through the same vector application
+path, including PAP merges and oversaturation. `DelayedCalls` and the
+direct runtime test check argument relocation, partial results, skipped
+operands and lazy fold tails. Rebuild the split runtime. In a self-emission
+profile the old compiler made 52.35 million builtin dispatches including
+26.51 million delayed applications; the revised runtime made 25.83 million
+dispatches on the same compiler module with the new runtime sources.
+
+`KeepEvents` at `z` allocated 10,334,904 vs 7,602,072 bytes and used 8 vs
+7 collections, though the final semispace grew from 2 to 4 MiB. Twelve
+rotating runs including startup gave medians of 106.74/98.16/66.15 ms
+(`f25c98f`/new split `-Os`, GHC `-O2`), 85.41/94.37/77.84 for `Threshold`,
+74.29/69.95/79.50 for `Selection` and 193.01/181.73/93.75 for `MergeSort`.
+All agreed at `!`, `T` and `z`. On identical final sources self-emission
+allocated 4,178,074,416 vs 4,160,751,192 bytes. Three alternating runs per
+release gave medians of 49.833 vs 49.887 s and 246.1 vs 246.2 MiB peak.
+The executable shrank 1,024 bytes. The GHC build reproduced the seed;
+unmodified Koka 3.2.2 passed native, Node and diagnostic checks.
+
+### Reverse only the requested suffix (`f25c98f`)
 
 For `take k (reverse xs)` the graph can select two rooted cursors. A
 nonpositive limit ignores `xs`. Otherwise the first cursor traverses the
