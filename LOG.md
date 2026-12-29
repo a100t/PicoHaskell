@@ -65,13 +65,13 @@ the embedded runtime sources for development.
 
 ### Verified on x86-64 Windows, MinGW GCC 16.1.0
 
-The previous-seed bootstrap and `./build verify` reproduced the 5,170,384-byte
+The previous-seed bootstrap and `./build verify` reproduced the 5,166,923-byte
 C seed. It passed `gcc -std=c99 -pedantic-errors -fsyntax-only bootstrap/uhs.c`.
 All 79 frontend/renamer/type/Core unit tests and both direct runtime and ABI
 tests passed. The C-built compiler passed 13 diagnostics, 82 optimized
 programs and 81 unoptimized programs under GC stress. Only `Fusion` is
 skipped without optimization: its largest range contains 2^64 elements.
-GHC 9.8.4 agreed with this seed on 180 parity cases under the matrix
+GHC 9.8.4 agreed with this seed on 181 parity cases under the matrix
 above and on the four Hackage probes under GC stress. The suite caught
 incorrect prefix-minus binding, broken left sections, lossy Double output,
 escaping and empty-list/tuple rendering errors, invalid entry types, invalid
@@ -92,7 +92,37 @@ literal `float2Double (double2Float 1.1)` GHC 9.8.4 printed `1.1` at -O2
 and `1.100000023841858` at -O0; UHS retained the single-precision rounding
 in both modes. The runtime-input version agrees across the tested builds.
 
-### Completed thunk updates and cached exceptions
+### Direct comparison tests
+
+Branch comparisons and `min`/`max` use `Emit.operand` and re-read movable
+values after comparison. Matching immediate tags allow unsigned comparison
+after flipping the sign bit. Other tests share the runtime's equality and
+ordering code directly, including its unordered result for NaN. Rebuild the
+split runtime for `uhs_compare_test`. `ComparisonPaths` covers the tag
+boundaries, NaN, first-class comparisons, exceptions and lazy list selection
+across collections. `gcov` on `Threshold` counted 122,407 tests bypassing
+the trampoline, reducing runtime dispatches from 122,414 to seven.
+
+Twelve rotating runs at `z` including startup (ms, medians). Split UHS
+builds used `-Os`; managed allocation matched for each workload. All three
+builds agreed at `!`, `T` and `z`.
+
+| Workload | `497560c` | This version | GHC `-O2` |
+| --- | ---: | ---: | ---: |
+| `Threshold` | 86.14 | 75.53 | 66.53 |
+| `MergeSort` | 170.29 | 167.02 | 90.99 |
+| `Packets` | 46.20 | 48.26 | 46.83 |
+| `EditDistance` | 158.88 | 158.81 | 69.22 |
+| `Branching` | 42.47 | 42.62 | 76.51 |
+
+Self-emission on identical sources produced 5,126,779 vs 5,122,626 module
+bytes and used 62,288 vs 62,250 static frame slots. Separate stats builds
+allocated 4,173,967,112 vs 4,172,951,208 bytes. Three alternating release
+runs per build gave medians of 32.860 vs 30.786 s (244.5 MiB peak and
+4,347,904 executable bytes for both). The GHC-built compiler reproduced
+the seed. Koka 3.2.2 passed the native, Node and diagnostic checks.
+
+### Completed thunk updates and cached exceptions (`497560c`)
 
 The collector now traces the exception stored in a failed static thunk.
 `SharedFailures` caught a lost payload when the same exception was raised

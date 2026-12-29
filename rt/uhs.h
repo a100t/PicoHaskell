@@ -231,16 +231,19 @@ static inline int uhs_expect_bool(UhsRT *rt, W v) {
   return 0;
 }
 
-/* x and y are rooted slots, not expressions. Two immediates with matching
-   tags are either Ints or Chars. A Unicode scalar fits in the nonnegative
-   range of the same signed payload, including on 32-bit targets. */
-static inline int uhs_compare_test(UhsRT *rt, W fn, W x, W y) {
-  rt->ar[0] = x;
-  rt->ar[1] = y;
-  return uhs_expect_bool(rt,uhs_call_known(rt,fn,2));
+/* Equal low tags leave the payload order intact. Flip the sign bit to
+   compare encoded Ints as unsigned words. Chars fit in the nonnegative
+   payload range even on 32-bit targets. */
+static inline int uhs_same_immediates(W x, W y) {
+  return UHS_ISIMM(x) && (x & 3) == (y & 3);
 }
+static inline W uhs_order_key(W v) {
+  return v ^ ((W)1 << (sizeof(W)*CHAR_BIT - 1));
+}
+int uhs_compare_test(UhsRT *rt, W fn, W x, W y);
+/* Arguments may be read more than once: only slots and stable values. */
 #define UHS_TEST(op,fn,x,y) \
-  (UHS_ISIMM(x) && ((x)&3)==((y)&3) ? (UHS_INTVAL(x) op UHS_INTVAL(y)) : \
+  (uhs_same_immediates((x),(y)) ? (uhs_order_key(x) op uhs_order_key(y)) : \
     uhs_compare_test(rt,(W)uhs_fun_##fn,(x),(y)))
 
 /* Enter only the intermediate pairs. Each eval roots its input and the

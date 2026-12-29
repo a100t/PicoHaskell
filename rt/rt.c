@@ -1917,16 +1917,15 @@ static int uhs_compare(UhsRT *rt, W a, W b) {
 compare_next:
   a = uhs_eval(rt, a);
   b = uhs_eval(rt, b);
-  if (uhs_is_big(a) || uhs_is_big(b)) {
+  if (uhs_same_immediates(a,b)) {
+    W x = uhs_order_key(a), y = uhs_order_key(b);
+    result = (x > y) - (x < y);
+  } else if (uhs_is_big(a) || uhs_is_big(b)) {
     result = uhs_z_compare(a,b);
   } else if (uhs_is_text(a) && uhs_is_text(b)) {
     result = uhs_text_cmp(a,b);
   } else if (uhs_is_int_value(a) && uhs_is_int_value(b)) {
     int64_t x = uhs_int_value(a), y = uhs_int_value(b);
-    result = x < y ? -1 : x > y ? 1 : 0;
-  } else if (UHS_ISIMM(a) && UHS_ISIMM(b) &&
-             (a & 3) == 3 && (b & 3) == 3) {
-    uint32_t x = UHS_CHARVAL(a), y = UHS_CHARVAL(b);
     result = x < y ? -1 : x > y ? 1 : 0;
   } else if ((uhs_is_int_value(a) || (UHS_ISPTR(a) && uhs_info_at((W *)a)->tag == TAG_DOUBLE)) &&
              (uhs_is_int_value(b) || (UHS_ISPTR(b) && uhs_info_at((W *)b)->tag == TAG_DOUBLE))) {
@@ -3317,7 +3316,29 @@ static int32_t uhs_char_delta(int32_t c, const int32_t (*table)[4], size_t hi) {
 
 #define UHS_CHAR_DELTA(c,t) uhs_char_delta((c),(t),sizeof(t)/sizeof((t)[0]))
 
+/* Both comparators root the operands before forcing either. A branch
+   needs neither argument registers nor a boxed Bool and trampoline. */
+static int uhs_relation(UhsRT *rt, int label, W a, W b) {
+  if (label == L_EQ) return uhs_equal(rt,a,b);
+  if (label == L_NE) return !uhs_equal(rt,a,b);
+  int order = uhs_compare(rt,a,b);
+  if (order == 2) return 0; /* unordered */
+  switch (label) {
+    case L_LT: return order < 0;
+    case L_LE: return order <= 0;
+    case L_GT: return order > 0;
+    case L_GE: return order >= 0;
+    default: uhs_die("invalid comparison"); return 0;
+  }
+}
+
+int uhs_compare_test(UhsRT *rt, W fn, W x, W y) {
+  return uhs_relation(rt,(int)uhs_info_at((W *)fn)->entry,x,y);
+}
+
 static W uhs_runtime_invoke(UhsRT *rt, int label, W node, int argc, W *argv) {
+  if (label >= L_EQ && label <= L_GE)
+    return uhs_bool(uhs_relation(rt,label,argv[0],argv[1]));
   if (label >= L_LIST_LOOKUP && label <= L_LIST_NOT_ELEM)
     return uhs_list_search(rt,label,argv);
   W a = argc > 0 ? argv[0] : 0;
@@ -3634,20 +3655,6 @@ static W uhs_runtime_invoke(UhsRT *rt, int label, W node, int argc, W *argv) {
     }
     case L_DPOW: result = uhs_mk_double(rt, uhs_double_pow(uhs_expect_double(rt, a), uhs_expect_double(rt, b))); break;
     case L_IPOW: result = uhs_mk_int(rt, uhs_int_pow(uhs_expect_int(rt, a), uhs_expect_int(rt, b))); break;
-    case L_EQ: result = uhs_bool(uhs_equal(rt, a, b)); break;
-    case L_NE: result = uhs_bool(!uhs_equal(rt, a, b)); break;
-    case L_LT: result = uhs_bool(uhs_compare(rt, a, b) < 0); break;
-    case L_LE: {
-      int order = uhs_compare(rt, a, b);
-      result = uhs_bool(order != 2 && order <= 0);
-      break;
-    }
-    case L_GT: result = uhs_bool(uhs_compare(rt, a, b) == 1); break;
-    case L_GE: {
-      int order = uhs_compare(rt, a, b);
-      result = uhs_bool(order != 2 && order >= 0);
-      break;
-    }
     case L_MIN: result = uhs_compare(rt, a, b) <= 0 ? a : b; break;
     case L_MAX: result = uhs_compare(rt, a, b) <= 0 ? b : a; break;
     case L_AND: result = uhs_expect_bool(rt, a) ? uhs_bool(uhs_expect_bool(rt, b)) : UHS_FALSE; break;

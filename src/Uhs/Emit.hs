@@ -764,14 +764,14 @@ emitKnown dest env bs op [a,b] | Just test <- literalTest env bs op a b = do
   result <- resultSlot dest
   pure (code ++ "  " ++ temp result ++ " = uhs_bool(" ++ expr ++ ");\n",result)
 emitKnown dest env bs op [a,b] | op == "min" || op == "max" = do
-  (ca,x) <- emitExpr env bs a
-  (cb,y) <- emitExpr env bs b
+  (ca,x) <- operand env bs a
+  (cb,y) <- operand env bs b
   result <- resultSlot dest
-  -- Comparing can move either value. Select the original (updated) slot
-  -- only afterwards, preserving ties, signed zero and unordered values.
+  -- Comparing can move either value. Re-read the selected operand only
+  -- afterwards, preserving ties, signed zero and unordered values.
   let (yes,no) = if op == "min" then (x,y) else (y,x)
-  pure (ca ++ cb ++ "  " ++ temp result ++ "=UHS_TEST(<=,le," ++ temp x ++ "," ++ temp y ++ ") ? "
-        ++ temp yes ++ " : " ++ temp no ++ ";\n",result)
+  pure (ca ++ cb ++ "  " ++ temp result ++ "=UHS_TEST(<=,le," ++ x ++ "," ++ y ++ ") ? "
+        ++ yes ++ " : " ++ no ++ ";\n",result)
 emitKnown dest env bs "\0periodicSum" [f,LLit (LInt d),lo,hi] = do
   (a,x) <- emitExpr env bs lo
   (b,y) <- emitExpr env bs hi
@@ -1117,10 +1117,10 @@ condition env bs test = case test of
   LApp (LApp (LVar op) a) b | Just check <- literalTest env bs op a b -> check
   LApp (LApp (LVar op) a) b | op `elem` ["==","/=","<",">","<=",">="],
     Just (fn,_) <- lookup op fastBuiltins -> do
-      (left,x) <- emitExpr env bs a
-      (right,y) <- emitExpr env bs b
+      (left,x) <- operand env bs a
+      (right,y) <- operand env bs b
       let cmp = if op == "/=" then "!=" else op
-      pure (left ++ right,"UHS_TEST(" ++ cmp ++ "," ++ fn ++ "," ++ temp x ++ "," ++ temp y ++ ")")
+      pure (left ++ right,"UHS_TEST(" ++ cmp ++ "," ++ fn ++ "," ++ x ++ "," ++ y ++ ")")
   _ -> do
     (code,x) <- emitExpr env bs test
     pure (code,"uhs_expect_bool(rt," ++ temp x ++ ")")
