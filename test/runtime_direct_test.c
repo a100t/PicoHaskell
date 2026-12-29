@@ -219,6 +219,32 @@ static void check_strings(UhsRT *rt) {
   rt->roots = root.next;
 }
 
+/* Equal contents can come from distinct buffers; a single buffer can
+   also be overwritten. Keep old aliases live through collisions and GC. */
+static void check_short_strings(UhsRT *rt) {
+  W s[4] = {0};
+  UhsFrame frame = {rt->frames,s,4};
+  rt->frames = &frame;
+  char text[] = "aB";
+  uint32_t codes[] = {'a','B',0,0x1f680};
+  s[0] = uhs_mk_string(rt,text);
+  size_t before = rt->alloced;
+  s[1] = uhs_mk_chars(rt,codes,2);
+  check(s[0] == s[1] && before == rt->alloced,"equal short strings were rebuilt");
+  text[0] = 'b'; text[1] = '!';
+  s[1] = uhs_mk_string(rt,text);
+  s[2] = uhs_mk_chars(rt,codes,4);
+  s[3] = uhs_prepend_chars(rt,codes,2,s[1]);
+  uhs_gc(rt);
+  check(uhs_cmp_string(rt,s[0],"aB",0) == 0,"overwritten short string");
+  check(uhs_cmp_string(rt,s[1],"b!",0) == 0,"short string collision");
+  check(uhs_cmp_chars(rt,s[2],codes,4,0) == 0,"counted short string");
+  check(uhs_cmp_string(rt,s[3],"aBb!",0) == 0,"short string lost suffix");
+  s[3] = uhs_mk_chars(rt,codes,4);
+  check(uhs_cmp_chars(rt,s[3],codes,4,0) == 0,"stale entry after GC");
+  rt->frames = frame.next;
+}
+
 /* Entering the first character forces a collection. Its tail must survive
    even when the caller no longer holds the original list. */
 static void check_literal_order(UhsRT *rt) {
@@ -749,6 +775,7 @@ int main(int argc, char **argv) {
   check_packed_folds(rt);
   check_list_fold(rt);
   check_strings(rt);
+  check_short_strings(rt);
   check_literal_order(rt);
   check_list_runs(rt);
   check_delayed_calls(rt);

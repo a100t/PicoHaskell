@@ -65,13 +65,13 @@ the embedded runtime sources for development.
 
 ### Verified on x86-64 Windows, MinGW GCC 16.1.0
 
-The previous-seed bootstrap and `./build verify` reproduced the 5,196,857-byte
+The previous-seed bootstrap and `./build verify` reproduced the 5,200,122-byte
 C seed. It passed `gcc -std=c99 -pedantic-errors -fsyntax-only bootstrap/uhs.c`.
 All 79 frontend/renamer/type/Core unit tests and both direct runtime and ABI
 tests passed. The C-built compiler passed 13 diagnostics, 82 optimized
 programs and 81 unoptimized programs under GC stress. Only `Fusion` is
 skipped without optimization: its largest range contains 2^64 elements.
-GHC 9.8.4 agreed with this seed on 186 parity cases under the matrix
+GHC 9.8.4 agreed with this seed on 187 parity cases under the matrix
 above and on the four Hackage probes under GC stress. The suite caught
 incorrect prefix-minus binding, broken left sections, lossy Double output,
 escaping and empty-list/tuple rendering errors, invalid entry types, invalid
@@ -92,7 +92,30 @@ literal `float2Double (double2Float 1.1)` GHC 9.8.4 printed `1.1` at -O2
 and `1.100000023841858` at -O0; UHS retained the single-precision rounding
 in both modes. The runtime-input version agrees across the tested builds.
 
-### Delayed applications and two-argument callbacks
+### Reuse short immutable strings between collections
+
+The self-emission profile showed 31.8 million cells built by the shared
+unit-copying loop. Complete Char lists of at most 32 elements can now
+reuse one of 512 weak entries (4 KiB on this host). Hits compare all
+characters and the final nil. No source buffer address is retained. The
+collector clears the table before moving any objects. Lists with supplied
+suffixes bypass it. `LiteralReuse` and direct tests cover overwritten
+buffers, hash collisions, NUL, non-BMP characters and collection. Rebuild
+the split runtime to use the table.
+
+Self-emission on identical final sources allocated 4,161,443,448 vs
+3,626,558,048 bytes and collected 219 vs 188 times. Both generated the
+same 5,152,163-byte module. Three alternating release runs per build gave
+median times of 31.637 vs 30.227 s and peaks of 246.7 vs 244.4 MiB. The
+executable grew 3,072 bytes. `StatusText` at `z` allocated 45,280,216 vs
+17,580,424 bytes. Twelve rotating runs including startup gave medians of
+171.25/157.30/46.32 ms (`c69290d`/new split `-Os`, GHC `-O2`), with
+90.40/96.05/106.14 on `CommandTags`, 243.97/245.12/161.62 on `LinePieces`
+and 71.02/67.97/67.52 on `PageLines`. All agreed at `!`, `T` and `z`.
+The GHC build reproduced the seed; unmodified Koka 3.2.2 passed native,
+Node and diagnostic checks.
+
+### Delayed applications and two-argument callbacks (`c69290d`)
 
 The call trampoline handles delayed unary and binary applications directly.
 `foldr` and `flip` pass both arguments through the same vector application

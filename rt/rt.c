@@ -33,6 +33,9 @@ UhsInfo *uhs_info_at(const W *node) {
 }
 
 static W *uhs_from, *uhs_to;
+/* Weak, direct-mapped entries in the current allocation space. They are
+   never roots: discard every address before moving or resetting the heap. */
+static W uhs_strings[512];
 #ifndef UHS_HEAP_WORDS
 #define UHS_HEAP_WORDS (1u << 18)
 #endif
@@ -239,6 +242,7 @@ static void uhs_visit_field(W *slot) {
 void uhs_scan_frames(UhsRT *rt, void (*visit)(W *));
 
 static void uhs_gc_(UhsRT *rt, size_t target_words) {
+  memset(uhs_strings,0,sizeof uhs_strings);
   if (target_words > (SIZE_MAX / sizeof(W)) - 16)
     uhs_die("out of memory (heap limit)");
   W *to = rt->to;
@@ -544,6 +548,10 @@ static W *uhs_list_cells(UhsRT *rt, size_t count) {
    roots. Only the suffix is a managed pointer across reservations. Do not
    inspect it: it may be the next lazy read on an open handle. */
 enum UhsUnits { UHS_SCALARS, UHS_OCTETS, UHS_BYTES };
+static uint32_t uhs_unit_at(const void *src, size_t i, enum UhsUnits kind) {
+  return kind == UHS_SCALARS ? ((const uint32_t *)src)[i] : ((const unsigned char *)src)[i];
+}
+
 static W uhs_prepend_units(UhsRT *rt, const void *src, size_t count, enum UhsUnits kind, W tail) {
   UhsRoot root;
   uhs_push_root(rt,&root,&tail);
@@ -552,8 +560,7 @@ static W uhs_prepend_units(UhsRT *rt, const void *src, size_t count, enum UhsUni
     W *base = uhs_list_cells(rt,n);
     while (n) {
       --count;
-      uint32_t c = kind == UHS_SCALARS ? ((const uint32_t *)src)[count]
-                                       : ((const unsigned char *)src)[count];
+      uint32_t c = uhs_unit_at(src,count,kind);
       W *p = base + 3*(--n);
       p[0] = (W)&uhs_info_cons2;
       p[1] = kind == UHS_BYTES ? UHS_MKINT(c) : UHS_MKCHAR(c);
@@ -573,12 +580,34 @@ W uhs_prepend_string(UhsRT *rt, const char *s, W tail) {
   return uhs_prepend_units(rt,s,strlen(s),UHS_OCTETS,tail);
 }
 
+/* Only complete, immutable Char lists enter the table. Check every head
+   and the final nil on a hit: neither a hash nor a native buffer address
+   identifies the string. No evaluation or allocation during the walk. */
+static W uhs_string_units(UhsRT *rt, const void *src, size_t count, enum UhsUnits kind) {
+  if (!count) return UHS_NIL;
+  if (count > 32) return uhs_prepend_units(rt,src,count,kind,UHS_NIL);
+  uint32_t hash = (uint32_t)count;
+  for (size_t i = 0; i < count; ++i) hash = 33*hash + uhs_unit_at(src,i,kind);
+  W *slot = &uhs_strings[hash % (sizeof uhs_strings / sizeof *uhs_strings)];
+  W xs = *slot;
+  if (xs) {
+    size_t i = 0;
+    while (i < count && xs != UHS_NIL && ((W *)xs)[1] == UHS_MKCHAR(uhs_unit_at(src,i,kind))) {
+      xs = ((W *)xs)[2];
+      ++i;
+    }
+    if (i == count && xs == UHS_NIL) return *slot;
+  }
+  *slot = uhs_prepend_units(rt,src,count,kind,UHS_NIL);
+  return *slot;
+}
+
 W uhs_mk_chars(UhsRT *rt, const uint32_t *s, size_t count) {
-  return uhs_prepend_chars(rt,s,count,UHS_NIL);
+  return uhs_string_units(rt,s,count,UHS_SCALARS);
 }
 
 W uhs_mk_string(UhsRT *rt, const char *s) {
-  return uhs_prepend_string(rt,s,UHS_NIL);
+  return uhs_string_units(rt,s,strlen(s),UHS_OCTETS);
 }
 
 /* ---------------- direct-C eval/apply and builtins ----------------
@@ -4469,6 +4498,7 @@ const char *uhs_argv_(int i) { return uhs_argv_v[i]; }
 /* ---------------- startup ---------------- */
 
 void uhs_init(UhsRT *rt) {
+  memset(uhs_strings,0,sizeof uhs_strings);
   for (int i = 1; i < UHS_MAX_AR; ++i)
     uhs_info_pap[i] = (UhsInfo){0,TAG_PAP,(uint8_t)(i+1),(uint16_t)i,"PAP"};
   uhs_std[0] = (UhsStream){NULL,stdin,1,0,0,1,0};
