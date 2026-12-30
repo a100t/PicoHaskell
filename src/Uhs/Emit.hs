@@ -62,7 +62,7 @@ dataNodeName n = "v" ++ show n
 -- individual C fragments so writing an entry doesn't copy its entire spine
 -- through concat, unlines and the runtime prefix.
 emitModule :: String -> LModule -> Either String [String]
-emitModule mainName (LModule closures _ constructors) =
+emitModule mainName (LModule closures tops constructors) =
   let closureLabels = zip [1000 ..] closures
       closureAssoc =
         [ (name, (lbl, cl)) | (lbl, cl@(LClosure name _ _ _ _)) <- closureLabels ]
@@ -77,7 +77,9 @@ emitModule mainName (LModule closures _ constructors) =
           keep (lbl,_) = atId False lbl live
           functions = filter keep closureLabels
           values = filter keep constructorLabels
-          infos = map emitClosureInfo functions ++ map emitConstructorInfo values
+          topNames = indexNames [(n,()) | n <- tops]
+          headers = map (emitClosureInfo env topNames) functions
+          infos = map fst headers ++ map emitConstructorInfo values
           entryCodes = validateArities closures constructors >> mapM (emitClosure env) functions
       in case entryCodes of
         Left err -> Left err
@@ -86,7 +88,7 @@ emitModule mainName (LModule closures _ constructors) =
                 [lbl | (lbl, ConInfo _ _ arity _) <- values, arity > 0]
               registrations = (if atId False 0 live then foldSteps functions else "") ++
                 (if atId False 1 live then byteMaps functions else "") ++
-                foldDemands functions ++ concatMap registerTop functions
+                foldDemands functions ++ concatMap snd headers
               mainCode = emitMain mainLabel registrations
               prototypes = [workerSignature lbl (length params) ++ ";\n"
                            | (lbl,LClosure _ _ _ params (LWorker _ _ _)) <- functions]
@@ -156,12 +158,21 @@ validateArities closures constructors
       Left "backend: constructor arity exceeds the runtime limit of 128"
   | otherwise = Right ()
 
-emitClosureInfo :: (Int, LClosure) -> String
-emitClosureInfo (lbl, LClosure _ kind captures params _) =
+-- A capture-free local thunk still gets a fresh cell at each allocation
+-- unless emitLet explicitly shares it. Keep the node and its registration
+-- together: an updated static thunk must stay visible to the collector.
+emitClosureInfo :: ModEnv -> Names () -> (Int, LClosure) -> (String,String)
+emitClosureInfo env tops (lbl, closure@(LClosure name kind captures params _)) =
   let header = show lbl ++ "," ++ kindTag kind ++ ","
       args = show (length params) ++ ");\n"
-  in if null captures then "UHS_STATIC(" ++ header ++ args
-     else "UHS_INFO(" ++ header ++ show (length captures) ++ "," ++ args
+      node = "UHS_STATIC(" ++ header ++ args
+      info = "UHS_INFO(" ++ header ++ show (length captures) ++ "," ++ args
+      top = case findName name tops of { Just _ -> True; _ -> False }
+  in case kind of
+    LFun | null captures -> (node,"")
+    LThunk | null captures && (top || sharedClosure env closure) ->
+      (node,"  uhs_register_static(" ++ nodeName lbl ++ ");\n")
+    _ -> (info,"")
 
 kindTag :: LKind -> String
 kindTag LFun = "TAG_FUN"
@@ -180,12 +191,6 @@ emitConstructorInfo (lbl, ConInfo name tag arity mask) =
       ++ "static UhsInfo " ++ infoName lbl ++ " = { " ++ show lbl
       ++ ", TAG_FUN, 0, " ++ show arity ++ ", \"constructor\" };\n"
       ++ "static W " ++ nodeName lbl ++ "[1] = { (W)&" ++ infoName lbl ++ " };\n"
-
-registerTop :: (Int, LClosure) -> String
-registerTop (lbl, LClosure _ kind captures _ _) = case kind of
-  LThunk | null captures ->
-    "  uhs_register_static(" ++ nodeName lbl ++ ");\n"
-  _ -> ""
 
 -- Only allow a strict right fold when the *first* demand made by the
 -- saturated reducer is its last argument. Later clauses and guards cannot
@@ -955,6 +960,19 @@ storeFields slot values | null (drop 8 values) =
 storeFields slot values = concat ["  ((W *)" ++ temp slot ++ ")[" ++ show i ++ "] = " ++ value ++ ";\n"
                                   | (i,value) <- zip [1..] values]
 
+-- Closed functions are immutable. Memoize closed applications only for
+-- saturated pure scalar workers, never arbitrary lists or foreign effects.
+sharedClosure :: ModEnv -> LClosure -> Bool
+sharedClosure _ (LClosure _ LFun [] _ _) = True
+sharedClosure env (LClosure _ LThunk [] [] expr) = closed expr 0
+  where
+    closed (LApp f (LLit (LInt _))) n = closed f (n+1)
+    closed (LVar f) n = case findName f (closureTable env) of
+      Just (_,LClosure _ LFun [] ps (LWorker False _ Nothing)) -> length ps == n
+      _ -> False
+    closed _ _ = False
+sharedClosure _ _ = False
+
 emitLet :: Maybe Exit -> ModEnv -> [(String, Int)] -> [LBind] -> LExpr -> EM (String, Int)
 emitLet dest env bindings binds body = do
   (recursiveBindings, allocated) <- allocateBinds bindings binds
@@ -975,21 +993,10 @@ emitLet dest env bindings binds body = do
       if length captures /= closureCaptureCount closure then abort "backend: binding capture count mismatch"
         else do
           (finalBindings, later) <- allocateBinds ((name, result) : bs) rest
-          pure (finalBindings, (result,lbl,share closure,captures) : later)
+          pure (finalBindings, (result,lbl,sharedClosure env closure,captures) : later)
     dynamic (_,_,shared,_) = not shared
     separate (slot,lbl,shared,_) = if shared then "  " ++ temp slot ++ "=(W)&" ++ nodeName lbl ++ ";\n"
                                   else allocClosure slot lbl
-    -- Closed functions are immutable. Memoize closed applications only
-    -- for saturated pure scalar workers: do not retain arbitrary lists,
-    -- foreign objects or effectful computations as global roots.
-    share (LClosure _ LFun [] _ _) = True
-    share (LClosure _ LThunk [] [] expr) = closed expr 0
-    share _ = False
-    closed (LApp f (LLit (LInt _))) n = closed f (n+1)
-    closed (LVar f) n = case findName f (closureTable env) of
-      Just (_,LClosure _ LFun [] ps (LWorker False _ Nothing)) -> length ps == n
-      _ -> False
-    closed _ _ = False
     fillBind bs (result,_,_,captures) = storeFields result (map (resolveCaptured bs) captures)
     resolveCaptured bs name = case lookup name bs of
       Just n -> temp n

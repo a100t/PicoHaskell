@@ -65,13 +65,13 @@ the embedded runtime sources for development.
 
 ### Verified on x86-64 Windows, MinGW GCC 16.1.0
 
-The previous-seed bootstrap and `./build verify` reproduced the 4,831,038-byte
+The previous-seed bootstrap and `./build verify` reproduced the 4,743,609-byte
 C seed. It passed `gcc -std=c99 -pedantic-errors -fsyntax-only bootstrap/uhs.c`.
 All 79 frontend/renamer/type/Core unit tests and both direct runtime and ABI
 tests passed. The C-built compiler passed 13 diagnostics, 82 optimized
 programs and 81 unoptimized programs under GC stress. Only `Fusion` is
 skipped without optimization: its largest range contains 2^64 elements.
-GHC 9.8.4 agreed with this seed on 190 parity cases under the matrix
+GHC 9.8.4 agreed with this seed on 191 parity cases under the matrix
 above and on the four Hackage probes under GC stress. The suite caught
 incorrect prefix-minus binding, broken left sections, lossy Double output,
 escaping and empty-list/tuple rendering errors, invalid entry types, invalid
@@ -92,7 +92,26 @@ literal `float2Double (double2Float 1.1)` GHC 9.8.4 printed `1.1` at -O2
 and `1.100000023841858` at -O0; UHS retained the single-precision rounding
 in both modes. The runtime-input version agrees across the tested builds.
 
-### Combine adjacent literal chunks
+### Static cells only for shared thunks
+
+Of the 3,096 generated static thunk registrations in `f8a35ec`, 2,932
+were for local entries that always allocated fresh cells. The emitter now
+consults the module's top-level names and the same sharing test used to
+allocate a local binding. It emits the cell and registration together.
+The new seed registers 164 generated roots. `StaticRoots` covers a cached
+failure, shared list, boxed scalar and a closed local list across GC.
+
+Self-emission on identical sources produced 4,768,190 vs 4,676,102 module
+bytes with 12,909 entries in both. The executable shrank 86,016 bytes to
+4,101,632. Managed allocation fell from 3,614,705,344 to 3,609,322,544 bytes,
+but copies rose from 4,013,780,352 to 4,339,165,816 bytes. Three alternating
+runs per release gave medians of 31.345 vs 30.205 s and 247.4 vs 248.0 MiB
+peak. `StatusText`, `LinePieces`, `IndexedRows` and `KeepEvents` matched
+GHC at `!`, `T` and `z` with unchanged managed allocation at `z`. The
+GHC-built compiler reproduced the seed. Unmodified Koka 3.2.2 passed
+native, Node and diagnostic checks.
+
+### Combine adjacent literal chunks (`f8a35ec`)
 
 For `concat` applied to a closed list of string literals the graph can
 replace the outer spine and concat loop with literal prefixes. Each merge
