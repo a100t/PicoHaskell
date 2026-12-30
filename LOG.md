@@ -65,13 +65,13 @@ the embedded runtime sources for development.
 
 ### Verified on x86-64 Windows, MinGW GCC 16.1.0
 
-The previous-seed bootstrap and `./build verify` reproduced the 4,936,709-byte
+The previous-seed bootstrap and `./build verify` reproduced the 4,938,873-byte
 C seed. It passed `gcc -std=c99 -pedantic-errors -fsyntax-only bootstrap/uhs.c`.
 All 79 frontend/renamer/type/Core unit tests and both direct runtime and ABI
 tests passed. The C-built compiler passed 13 diagnostics, 82 optimized
 programs and 81 unoptimized programs under GC stress. Only `Fusion` is
 skipped without optimization: its largest range contains 2^64 elements.
-GHC 9.8.4 agreed with this seed on 188 parity cases under the matrix
+GHC 9.8.4 agreed with this seed on 189 parity cases under the matrix
 above and on the four Hackage probes under GC stress. The suite caught
 incorrect prefix-minus binding, broken left sections, lossy Double output,
 escaping and empty-list/tuple rendering errors, invalid entry types, invalid
@@ -92,7 +92,34 @@ literal `float2Double (double2Float 1.1)` GHC 9.8.4 printed `1.1` at -O2
 and `1.100000023841858` at -O0; UHS retained the single-precision rounding
 in both modes. The runtime-input version agrees across the tested builds.
 
-### Grouped closure reservations
+### Ordered stores for small constructors and closures
+
+`UHS_FIELDS` expands one to eight nonallocating field reads into ordered
+stores after allocation. The old temporary array and `memcpy` cost code
+space at `-Os`. On one frozen self-module the object text reported by
+`size` went from 3,667,148 to 3,553,360 bytes. `FieldOrder` covers eight
+fields, eight captures, repeated movable operands and a wider fallback.
+The installed compiler shrank 104,448 bytes to 4,321,280. Self-emission
+on identical final sources produced 4,878,037 vs 4,878,893 C bytes and
+allocated 3,653,297,648 vs 3,653,341,976 managed bytes. Three alternating
+runs per release gave medians of 29.703 vs 29.545 s and 244.4 vs 244.3 MiB.
+
+Twelve rotating runs at `z` including startup (ms, medians) and a separate
+24-run alternating UHS comparison. The timing direction reversed in the
+second sample. Allocation was unchanged. All agreed at `!`, `T` and `z`.
+
+| Workload | `6f3752e` | New | GHC `-O2` | Second sample old/new `-Os` |
+| --- | ---: | ---: | ---: | ---: |
+| `GroupRows` | 92.76 | 93.06 | 77.99 | 79.47/75.78 |
+| `IndexedRows` | 155.70 | 164.84 | 85.95 | 128.45/125.38 |
+| `LinePieces` | 208.08 | 219.18 | 143.59 | 192.64/188.05 |
+| `Threshold` | 62.81 | 69.39 | 62.12 | 71.32/69.64 |
+
+The GHC build reproduced the seed. After the original temporary source
+trees lost files, a fresh pair of clean pinned checkouts passed the Koka
+3.2.2 build, native, Node and diagnostic checks and remained clean.
+
+### Grouped closure reservations (`6f3752e`)
 
 `Emit` can reserve two to eight closures together when all bindings are
 dynamic. Each has its own padded header and update space. All destinations

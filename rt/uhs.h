@@ -383,14 +383,31 @@ static inline int uhs_force_cint(UhsRT *rt, W v) {
   return (int)x;
 }
 
+/* Emit one store per field. Building a temporary array and copying it
+   makes some C compilers spill these small records to the stack at -Os.
+   The emitter uses this path only for one to eight nonallocating reads. */
+#define UHS_PUT1(p,x) *(p)++ = (x)
+#define UHS_PUT2(p,x,...) UHS_PUT1(p,x); UHS_PUT1(p,__VA_ARGS__)
+#define UHS_PUT3(p,x,...) UHS_PUT1(p,x); UHS_PUT2(p,__VA_ARGS__)
+#define UHS_PUT4(p,x,...) UHS_PUT1(p,x); UHS_PUT3(p,__VA_ARGS__)
+#define UHS_PUT5(p,x,...) UHS_PUT1(p,x); UHS_PUT4(p,__VA_ARGS__)
+#define UHS_PUT6(p,x,...) UHS_PUT1(p,x); UHS_PUT5(p,__VA_ARGS__)
+#define UHS_PUT7(p,x,...) UHS_PUT1(p,x); UHS_PUT6(p,__VA_ARGS__)
+#define UHS_PUT8(p,x,...) UHS_PUT1(p,x); UHS_PUT7(p,__VA_ARGS__)
+#define UHS_PUT_PICK(a,b,c,d,e,f,g,h,fn,...) fn
+#define UHS_FIELDS(ptr,...) do { \
+  W *field_ = (ptr)+1; \
+  UHS_PUT_PICK(__VA_ARGS__,UHS_PUT8,UHS_PUT7,UHS_PUT6,UHS_PUT5, \
+               UHS_PUT4,UHS_PUT3,UHS_PUT2,UHS_PUT1,0)(field_,__VA_ARGS__); \
+} while (0)
+
 /* For a fully lazy constructor, read frame slots only after allocation:
    a collection can rewrite them. Other fields are immediates or static
    addresses. Only nonallocating builtin lookups may run before publication. */
 #define UHS_PACK(dst,id,...) do { \
   W *packed_ = (W *)uhs_alloc(rt,1 + d##id.size); \
-  const W fields_[] = { __VA_ARGS__ }; \
   packed_[0] = (W)&d##id; \
-  memcpy(packed_+1,fields_,sizeof fields_); \
+  UHS_FIELDS(packed_,__VA_ARGS__); \
   t[dst] = (W)packed_; \
 } while (0)
 
@@ -425,10 +442,7 @@ void uhs_bind_group(UhsRT *rt, W *slots, UhsInfo *const *infos, size_t count);
   UhsInfo *const infos_[] = { __VA_ARGS__ }; \
   uhs_bind_group(rt,t+(first),infos_,sizeof infos_/sizeof *infos_); \
 } while (0)
-#define UHS_CAPTURE(dst,...) do { \
-  const W captures_[] = { __VA_ARGS__ }; \
-  memcpy(((W *)t[dst])+1,captures_,sizeof captures_); \
-} while (0)
+#define UHS_CAPTURE(dst,...) UHS_FIELDS((W *)t[dst],__VA_ARGS__)
 
 /* For separate allocations the collector may run between cells. */
 static inline W uhs_closure(UhsRT *rt, UhsInfo *info) {
