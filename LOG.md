@@ -65,13 +65,13 @@ the embedded runtime sources for development.
 
 ### Verified on x86-64 Windows, MinGW GCC 16.1.0
 
-The previous-seed bootstrap and `./build verify` reproduced the 4,411,148-byte
+The previous-seed bootstrap and `./build verify` reproduced the 4,412,867-byte
 C seed. It passed `gcc -std=c99 -pedantic-errors -fsyntax-only bootstrap/uhs.c`.
 All 79 frontend/renamer/type/Core unit tests and both direct runtime and ABI
 tests passed. The C-built compiler passed 13 diagnostics, 82 optimized
 programs and 81 unoptimized programs under GC stress. Only `Fusion` is
 skipped without optimization: its largest range contains 2^64 elements.
-GHC 9.8.4 agreed with this seed on 193 parity cases under the matrix
+GHC 9.8.4 agreed with this seed on 194 parity cases under the matrix
 above and on the four Hackage probes under GC stress. The suite caught
 incorrect prefix-minus binding, broken left sections, lossy Double output,
 escaping and empty-list/tuple rendering errors, invalid entry types, invalid
@@ -92,7 +92,38 @@ literal `float2Double (double2Float 1.1)` GHC 9.8.4 printed `1.1` at -O2
 and `1.100000023841858` at -O0; UHS retained the single-precision rounding
 in both modes. The runtime-input version agrees across the tested builds.
 
-### Single-pass copying collector
+### Share lists when the suffix or mapper is already known
+
+After inspecting the first input cell, append can reuse the input when
+the suffix is visibly empty. Map does the same for the primitive `id`.
+For a visible partial application of `const`, map copies the spine but
+shares the captured result instead of allocating one thunk per head. The
+checks follow up to eight completed updates and never enter the suffix
+or mapper. `VisibleIdentities` and the direct runtime test cover lazy
+exceptions, cycles, shadowing and collection during a constant map.
+Rebuild the split runtime.
+
+`OptionalSuffix` at `z` allocated 13,808,104 vs 4,760,008 bytes with six
+vs two collections. The other four workloads had unchanged allocation.
+All builds agreed at `!`, `T` and `z`. Medians below include startup:
+12 rotating runs at `z`, then 24 alternating UHS runs to check regressions.
+
+| Workload | `5d32b2a` ms | New ms | GHC `-O2` ms | Second sample old/new split `-Os` ms |
+| --- | ---: | ---: | ---: | ---: |
+| `OptionalSuffix` | 84.24 | 64.35 | 100.59 | 67.20/41.00 |
+| `LinePieces` | 229.42 | 237.79 | 200.13 | 216.39/212.86 |
+| `IndexedRows` | 134.00 | 145.68 | 78.97 | 156.60/153.86 |
+| `Selection` | 56.85 | 66.53 | 73.56 | 68.85/71.06 |
+| `Segments` | 78.14 | 85.30 | 75.86 | 79.27/79.72 |
+
+On identical compiler sources self-emission allocated 3,245,174,048 vs
+3,203,263,976 bytes and collected 167 vs 166 times. Three alternating
+release runs per build gave medians of 25.542 vs 24.420 s and 243.2 vs
+244.3 MiB peak. The executable grew 1,024 bytes to 4,104,192. The GHC
+build reproduced the seed. Unmodified Koka 3.2.2 passed native, Node and
+diagnostic checks.
+
+### Single-pass copying collector (`5d32b2a`)
 
 `uhs_evacuate` checks each address once and handles forwarding, bounded
 indirection skipping and copying together. A root keeps its update cell;

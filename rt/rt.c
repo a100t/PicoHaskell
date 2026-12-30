@@ -2150,6 +2150,7 @@ static W uhs_list_step(UhsRT *rt, UhsInfo *op, W xs, W arg) {
   int append = op == &uhs_info_h_append, map = op == &uhs_info_h_map;
   int take = op == &uhs_info_h_take, filter = op == &uhs_info_h_filter;
   int prefix = op == &uhs_info_h_take_while;
+  int constant = 0;
   rt->frames = &frame;
   int64_t count = take ? uhs_expect_int(rt,s[1]) : 0;
   if (take && count <= 0) {
@@ -2171,10 +2172,27 @@ static W uhs_list_step(UhsRT *rt, UhsInfo *op, W xs, W arg) {
     }
     s[0] = ((W *)s[0])[2];
   }
-  /* At most 16 output nodes plus one continuation. Map still delays each
-     head independently. A predicate may inspect only the demanded cell. */
+  /* The left spine is demanded. Neither the appended suffix nor a mapper
+     is: inspect only visible values, including updates from earlier runs. */
+  if (append || map) {
+    W visible = uhs_peek_updates(s[1]);
+    UhsInfo *info = visible && UHS_ISPTR(visible) ? uhs_info_at((W *)visible) : NULL;
+    if ((append && info && info->tag == 3) || (map && visible == (W)uhs_fun_id)) {
+      rt->frames = frame.next;
+      return s[0];
+    }
+    /* A partial application of the primitive const already holds the
+       shared result. Keep the PAP rooted, not a pointer into its fields. */
+    if (map && info == &uhs_info_pap[1] && ((W *)visible)[1] == (W)uhs_fun_const) {
+      s[1] = visible;
+      constant = 1;
+    }
+  }
+  /* At most 16 output nodes plus one continuation. A predicate may
+     inspect only the demanded cell. */
   int last;
-  size_t limit = filter || prefix ? 1 : map ? 8 : 16;
+  int delay = map && !constant;
+  size_t limit = filter || prefix ? 1 : delay ? 8 : 16;
   if (take && count < (int64_t)limit) limit = (size_t)count;
   size_t n = uhs_cons_run(s[0],limit,&last);
   if (take) {
@@ -2188,8 +2206,8 @@ static W uhs_list_step(UhsRT *rt, UhsInfo *op, W xs, W arg) {
     last = count == 0;
     if (!last) s[1] = uhs_mk_int(rt,count);
   }
-  size_t stride = map ? 6 : 3;
-  W *base = uhs_list_cells(rt,n * (1 + map) + !last);
+  size_t stride = delay ? 6 : 3;
+  W *base = uhs_list_cells(rt,n * (1 + delay) + !last);
   /* The reservation can move the whole source. Reload the cursor now,
      then initialize every header and field without another allocation. */
   W cursor = s[0];
@@ -2197,10 +2215,10 @@ static W uhs_list_step(UhsRT *rt, UhsInfo *op, W xs, W arg) {
   for (size_t i = 0; i < n; ++i) {
     W *src = (W *)cursor;
     p[0] = (W)&uhs_info_cons2;
-    if (map) {
+    if (delay) {
       p[1] = (W)(p+3);
       p[3] = (W)&uhs_info_h_apply; p[4] = s[1]; p[5] = src[1];
-    } else p[1] = src[1];
+    } else p[1] = constant ? ((W *)s[1])[2] : src[1];
     cursor = uhs_visible_tail(cursor);
     p[2] = last && i+1 == n ? (append ? s[1] : UHS_NIL) : (W)(p+stride);
     p += stride;

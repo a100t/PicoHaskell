@@ -358,12 +358,17 @@ static inline uint64_t uhs_sum_poly(uint64_t lo, uint64_t hi,
   return n*((a*lo+b)*lo+c) + t*(2*a*lo+b) + a*squares;
 }
 
-/* Inspect completed updates without entering a thunk or reporting an
-   exception. Zero means unknown, distinct from the tagged integer zero.
-   Read both numeric payloads before any allocation can move a box. */
-static inline W uhs_peek_int(W v) {
+/* Inspect only completed updates. Never enter a thunk, report a saved
+   exception or chase a cycle indefinitely. Root the result before GC. */
+static inline W uhs_peek_updates(W v) {
   for (unsigned i = 0; i < 8 && v && UHS_ISPTR(v) && uhs_info_at((W *)v)->tag == TAG_IND; ++i)
     v = ((W *)v)[1];
+  return v;
+}
+
+/* Zero means unknown, distinct from the tagged integer zero. */
+static inline W uhs_peek_int(W v) {
+  v = uhs_peek_updates(v);
   return ((v & 3) == 1 || uhs_is_int_value(v)) ? v : 0;
 }
 

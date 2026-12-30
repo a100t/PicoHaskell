@@ -318,6 +318,43 @@ static void check_list_runs(UhsRT *rt) {
   rt->frames = frame.next;
 }
 
+/* Pass the original updated cells to append and map, not the values
+   returned by eval. A visible const PAP can move during the reservation. */
+static void check_list_identities(UhsRT *rt) {
+  W s[4] = {0};
+  UhsFrame frame = {rt->frames,s,4};
+  rt->frames = &frame;
+  s[0] = uhs_mk_string(rt,"abcdefghijklmnopqrstuvwxyz");
+  s[1] = uhs_mk_cons(rt,uhs_builtin("id"),uhs_mk_nil(rt));
+  s[2] = uhs_defer(rt,uhs_builtin("tail"),s[1],0);
+  s[3] = uhs_defer(rt,uhs_builtin("head"),s[1],0);
+  check(uhs_eval(rt,s[2]) == uhs_mk_nil(rt),"empty suffix update");
+  check(uhs_eval(rt,s[3]) == uhs_builtin("id"),"identity mapper update");
+  size_t before = rt->alloced;
+  rt->ar[0] = s[0]; rt->ar[1] = s[2];
+  check(uhs_call_known(rt,uhs_builtin("++"),2) == s[0],"append copied a complete input");
+  rt->ar[0] = s[3]; rt->ar[1] = s[0];
+  check(uhs_call_known(rt,uhs_builtin("map"),2) == s[0],"identity map copied a spine");
+  check(rt->alloced == before,"identity allocated");
+
+  int calls = thunk_entries;
+  s[1] = uhs_closure(rt,&i_thunk);
+  s[2] = uhs_apply(rt,uhs_builtin("const"),s[1]);
+  while (rt->hpLim - rt->hp >= 3) (void)uhs_mk_cons(rt,UHS_MKINT(0),uhs_mk_nil(rt));
+  rt->ar[0] = s[2]; rt->ar[1] = s[0];
+  before = rt->alloced;
+  s[3] = uhs_call_known(rt,uhs_builtin("map"),2);
+  for (int i = 0; i < 26; ++i) {
+    if (i == 14) uhs_gc(rt);
+    W head = list_head(rt,s[3]);
+    check(head == s[1],"constant mapper did not share its captured result");
+    s[3] = list_tail(rt,s[3]);
+  }
+  check(s[3] == uhs_mk_nil(rt) && rt->alloced-before < 4*26,"constant map allocated delayed heads");
+  check(thunk_entries == calls && as_int(rt,s[1]) == 42,"constant map forced its result early");
+  rt->frames = frame.next;
+}
+
 /* Delay calls that complete a PAP, produce one, and apply a unary result.
    The function-valued thunk collects and overwrites its argument array. */
 static void check_delayed_calls(UhsRT *rt) {
@@ -875,6 +912,7 @@ int main(int argc, char **argv) {
   check_short_strings(rt);
   check_literal_order(rt);
   check_list_runs(rt);
+  check_list_identities(rt);
   check_delayed_calls(rt);
   check_updated_operands(rt);
   check_evacuation(rt);
