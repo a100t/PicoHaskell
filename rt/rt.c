@@ -195,48 +195,39 @@ static size_t uhs_node_words(UhsInfo *info) {
   return total < 2 ? 2 : total;
 }
 
-/* copy one node into to-space (fields left stale; fixed by scan loop) */
-static W *uhs_copy(W **pp) {
-  W *old = *pp;
-  if (!uhs_in_heap(old)) return old;
-  UhsInfo *info = uhs_info_at(old);
-  if (info == &uhs_info_fwd) return (W *)old[1];
-  size_t payload = 1 + info->size;
-  size_t total = uhs_node_words(info);
-  W *nw = uhs_to + uhs_scan_hp;
-  uhs_scan_hp += total;
-  memcpy(nw, old, payload * sizeof(W));
-  if (total > payload) nw[payload] = 0;
-  old[0] = (W)&uhs_info_fwd;
-  old[1] = (W)nw;
-  return nw;
+/* Classify each address once. Heap fields may bypass completed updates,
+   with a bound for cycles. Roots must retain the actual update cell, so
+   they pass zero hops. The Cheney scan fixes the copied payload later. */
+static W uhs_evacuate(W v, unsigned hops) {
+  while (v && UHS_ISPTR(v) && uhs_in_heap((W *)v)) {
+    W *old = (W *)v;
+    UhsInfo *info = uhs_info_at(old);
+    if (info == &uhs_info_fwd) return old[1];
+    if (info == &uhs_info_ind && hops) {
+      --hops;
+      v = old[1];
+      continue;
+    }
+    W *nw = uhs_to + uhs_scan_hp;
+    uhs_scan_hp += uhs_node_words(info);
+    /* Give the C compiler constant copy sizes for common cells (cons,
+       pairs, indirections and small closures). Keep boxed payloads opaque. */
+    switch (info->size) {
+      case 0: nw[0] = old[0]; nw[1] = 0; break;
+      case 1: memcpy(nw,old,2*sizeof(W)); break;
+      case 2: memcpy(nw,old,3*sizeof(W)); break;
+      case 3: memcpy(nw,old,4*sizeof(W)); break;
+      default: memcpy(nw,old,(1 + info->size)*sizeof(W)); break;
+    }
+    old[0] = (W)&uhs_info_fwd;
+    old[1] = (W)nw;
+    return (W)nw;
+  }
+  return v;
 }
 
 static void uhs_visit(W *slot) {
-  W v = *slot;
-  if (v == 0 || UHS_ISIMM(v)) return;
-  W *p = (W *)v;
-  if (!uhs_in_heap(p)) return;      /* static node / info pointer */
-  *slot = (W)uhs_copy(&p);
-}
-
-/* Follow completed updates in heap fields instead of copying a two-word
-   indirection for every evaluated list tail. Never rewrite a C root here:
-   an evaluator may still require the address of its original update cell.
-   A small bound also makes cyclic indirections safe for the collector. */
-static void uhs_visit_field(W *slot) {
-  W v = *slot;
-  for (unsigned hops = 0; hops < 8; ++hops) {
-    if (!v || UHS_ISIMM(v) || !uhs_in_heap((W *)v)) break;
-    W *p = (W *)v;
-    if (uhs_info_at(p) != &uhs_info_ind) {
-      *slot = (W)uhs_copy(&p);
-      return;
-    }
-    v = p[1];
-  }
-  *slot = v;
-  uhs_visit(slot);
+  *slot = uhs_evacuate(*slot,0);
 }
 
 void uhs_scan_frames(UhsRT *rt, void (*visit)(W *));
@@ -269,14 +260,8 @@ static void uhs_gc_(UhsRT *rt, size_t target_words) {
   }
 
   /* registers */
-  if (rt->node && uhs_in_heap(rt->node)) {
-    W *np = rt->node;
-    rt->node = uhs_copy(&np);
-  }
-  if (rt->val && UHS_ISPTR(rt->val)) {
-    W *p = (W *)rt->val;
-    if (uhs_in_heap(p)) rt->val = (W)uhs_copy(&p);
-  }
+  rt->node = (W *)uhs_evacuate((W)rt->node,0);
+  uhs_visit(&rt->val);
 
   /* argument registers and direct-C scoped roots */
   for (size_t i = 0; i < UHS_MAX_AR; i++) {
@@ -300,9 +285,7 @@ static void uhs_gc_(UhsRT *rt, size_t target_words) {
     W *node = uhs_to + scanned;
     UhsInfo *info = uhs_info_at(node);
     size_t size = info->size;
-    if (info->tag == TAG_IND) {
-      uhs_visit_field(&node[1]);
-    } else if (info->tag == TAG_BUFFER) {
+    if (info->tag == TAG_BUFFER) {
       ((UhsBlock *)node[1])->live = 1;
     } else if (info == &uhs_info_handle) {
       ((UhsStream *)node[1])->live = 1;
@@ -311,7 +294,7 @@ static void uhs_gc_(UhsRT *rt, size_t target_words) {
       ((UhsChild *)node[1])->live = 1;
 #endif
     } else if (info->tag != TAG_DOUBLE && info->tag != TAG_INT && info != &uhs_info_bh) {
-      for (size_t i = 1; i <= size; i++) uhs_visit_field(&node[i]);
+      for (size_t i = 1; i <= size; i++) node[i] = uhs_evacuate(node[i],8);
     }
     scanned += uhs_node_words(info);
   }

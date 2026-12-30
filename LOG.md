@@ -65,7 +65,7 @@ the embedded runtime sources for development.
 
 ### Verified on x86-64 Windows, MinGW GCC 16.1.0
 
-The previous-seed bootstrap and `./build verify` reproduced the 4,411,883-byte
+The previous-seed bootstrap and `./build verify` reproduced the 4,411,148-byte
 C seed. It passed `gcc -std=c99 -pedantic-errors -fsyntax-only bootstrap/uhs.c`.
 All 79 frontend/renamer/type/Core unit tests and both direct runtime and ABI
 tests passed. The C-built compiler passed 13 diagnostics, 82 optimized
@@ -92,7 +92,40 @@ literal `float2Double (double2Float 1.1)` GHC 9.8.4 printed `1.1` at -O2
 and `1.100000023841858` at -O0; UHS retained the single-precision rounding
 in both modes. The runtime-input version agrees across the tested builds.
 
-### Reuse completed operands in delayed Int arithmetic
+### Single-pass copying collector
+
+`uhs_evacuate` checks each address once and handles forwarding, bounded
+indirection skipping and copying together. A root keeps its update cell;
+only heap fields can bypass up to eight completed updates. Copies for
+one to three payload words use constant-size `memcpy`. The direct test
+keeps aliases, a long indirection chain, cycles, an empty constructor and
+a boxed Int live through repeated collections. Rebuild the split runtime.
+
+With the same frozen compiler module, `gcov` counted 473,757,880 vs
+239,817,157 heap membership checks and 167 collections in both. Combining
+the visitors alone did not improve process CPU time in a first comparison.
+With the small copies as well, three rotating runs per build gave median
+process CPU times of 34.969 vs 30.578 s. On identical final sources the
+two release compilers emitted the same 4,326,723-byte module. Three
+alternating runs per release gave 86.337 vs 49.819 s median wall times,
+but host load varied widely (old runs ranged from 59 to 100 s). Both
+peaked at 243.0 MiB. Separate stats builds allocated 3,244,630,496 vs
+3,244,630,712 bytes. The executable shrank 512 bytes to 4,103,168.
+
+Twelve rotating runs at `z` including startup (ms, medians). Both split
+`-Os` builds had identical allocation and collection counts for each
+workload. All builds agreed at `!`, `T` and `z`. The GHC build reproduced
+the seed. Unmodified Koka 3.2.2 passed native, Node and diagnostic checks.
+
+| Workload | `8dc7189` | New | GHC `-O2` |
+| --- | ---: | ---: | ---: |
+| `GroupRows` | 93.14 | 67.58 | 72.99 |
+| `MergeSort` | 157.87 | 125.43 | 86.27 |
+| `IndexedRows` | 175.06 | 128.02 | 76.97 |
+| `LinePieces` | 222.69 | 167.29 | 148.71 |
+| `RecentSamples` | 25.32 | 26.71 | 76.60 |
+
+### Reuse completed operands in delayed Int arithmetic (`8dc7189`)
 
 `uhs_peek_int` follows up to eight completed updates without entering an
 operand. The runtime can skip an arithmetic thunk at construction, or the

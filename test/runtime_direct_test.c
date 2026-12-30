@@ -381,6 +381,45 @@ static void check_updated_operands(UhsRT *rt) {
   rt->frames = frame.next;
 }
 
+/* Roots retain the update cell; heap fields may skip completed updates.
+   Exercise the forwarding path, a chain longer than the shortcut limit,
+   a cycle with no value, and independently movable zero-payload data. */
+static void check_evacuation(UhsRT *rt) {
+  static UhsInfo record = {0,10,5,5,"test-record"};
+  W s[5] = {0};
+  UhsFrame frame = {rt->frames,s,5};
+  rt->frames = &frame;
+  s[0] = uhs_closure(rt,&i_thunk);
+  check(as_int(rt,s[0]) == 42,"update before evacuation");
+  UhsInfo *ind = uhs_info_at((W *)s[0]);
+  s[1] = s[0];
+  s[2] = uhs_closure(rt,&i_true);
+  s[3] = uhs_mk_int(rt,INT64_MIN);
+  s[4] = uhs_closure(rt,&record);
+  /* Construct the links in one reservation so they cannot be shortened
+     by collection until all of the fields have been installed. */
+  W *links = (W *)uhs_alloc(rt,22);
+  for (int i = 0; i < 10; ++i) {
+    links[2*i] = (W)ind;
+    links[2*i+1] = i == 9 ? s[2] : (W)(links + 2*i + 2);
+  }
+  links[20] = (W)ind;
+  links[21] = (W)(links+20);
+  W *p = (W *)s[4];
+  p[1] = (W)links; p[2] = s[2]; p[3] = s[3]; p[4] = (W)(links+20); p[5] = s[4];
+  for (int i = 0; i < 3; ++i) {
+    uhs_gc(rt);
+    p = (W *)s[4];
+    check(s[0] == s[1] && UHS_ISPTR(s[0]) && uhs_info_at((W *)s[0]) == ind,
+          "collector bypassed an update root");
+    check(uhs_eval(rt,p[1]) == s[2] && p[2] == s[2] && uhs_info_at((W *)s[2]) == &i_true,
+          "indirection chain lost its shared result");
+    check(p[3] == s[3] && uhs_int_value(p[3]) == INT64_MIN,"corrupt boxed payload");
+    check(((W *)p[4])[1] == p[4] && p[5] == s[4],"collector lost a cycle");
+  }
+  rt->frames = frame.next;
+}
+
 /* Mixed sizes and a cycle. After initialization keep just one interior
    closure; its zero-capture neighbor collects while being updated. */
 static void check_group(UhsRT *rt) {
@@ -838,6 +877,7 @@ int main(int argc, char **argv) {
   check_list_runs(rt);
   check_delayed_calls(rt);
   check_updated_operands(rt);
+  check_evacuation(rt);
   check_group(rt);
   check_ranges(rt);
   check_slices(rt);
