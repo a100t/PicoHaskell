@@ -276,6 +276,10 @@ returnSlot slot = "  UHS_RETURN(" ++ show slot ++ ");\n"
 recurLabel :: Bool -> String
 recurLabel loop = if loop then "recur: ;\n" else ""
 
+comma :: [String] -> String
+comma [] = ""
+comma (x:xs) = x ++ concatMap (',':) xs
+
 emitClosure :: ModEnv -> (Int, LClosure) -> Either String String
 emitClosure _ (lbl,LClosure _ LFun [] params (LForeign symbol args result)) =
   let count = length params
@@ -294,8 +298,6 @@ emitClosure _ (lbl,LClosure _ LFun [] params (LForeign symbol args result)) =
     ctype NativeString = "const char *"
     ctype NativeDouble = "double"
     ctype NativeInt = "int"
-    comma [] = ""
-    comma (x:xs) = x ++ concatMap (\y -> "," ++ y) xs
     load (i,kind) =
       let value = case kind of
             NativeInt -> "uhs_force_cint(rt," ++ temp i ++ ")"
@@ -674,8 +676,8 @@ emitIn dest env bindings expr = case expr of
     let branch (thunk,worker) = do
           (tag,_) <- lookupClosure env thunk
           (target,_) <- lookupClosure env worker
-          pure ("  case " ++ show tag ++ ": rt->ar[0]=p[1]; rt->ar[1]=p[2]; rt->tail_fn=(W)&"
-            ++ nodeName target ++ "; rt->tail_call=2; UHS_RETURN(0);\n")
+          pure ("  case " ++ show tag ++ ": UHS_ARGS(p[1],p[2]); UHS_TAIL((W)&"
+            ++ nodeName target ++ ",2); UHS_RETURN(0);\n")
     branches <- mapM branch cases
     (code,result) <- emitIn dest env bindings fallback
     pure ("  W *p=(W *)t[1]; if (UHS_ISPTR(t[1]) && uhs_info_at(p)->tag==TAG_THUNK) switch (uhs_info_at(p)->entry) {\n"
@@ -724,8 +726,7 @@ emitValue dest env bindings expr = case expr of
       (funCode, fn) <- operand env bindings fun
       (argCode, x) <- operand env bindings arg
       let code = funCode ++ argCode
-      if tailPosition dest then pure (code ++ "  rt->tail_fn = " ++ fn ++ ";\n"
-          ++ "  rt->tail_arg = " ++ x ++ ";\n  rt->tail_call = 1;\n", 0)
+      if tailPosition dest then pure (code ++ "  UHS_TAIL1(" ++ fn ++ "," ++ x ++ ");\n", 0)
       else do
         result <- resultSlot dest
         pure (code ++ "  " ++ temp result ++ " = uhs_apply(rt, " ++ fn ++ ", " ++ x ++ ");\n", result)
@@ -824,8 +825,11 @@ emitKnown dest env bs name args = emitRegistered dest env bs name args
 arguments :: ModEnv -> [(String,Int)] -> [LExpr] -> EM String
 arguments env bindings args = do
   parts <- mapM (operand env bindings) args
-  let stores = concat ["  rt->ar[" ++ show i ++ "] = " ++ value ++ ";\n"
-                      | (i, (_, value)) <- zip [0..] parts]
+  let stores = case parts of
+        [] -> ""
+        _ | null (drop 8 parts) -> "  UHS_ARGS(" ++ comma (map snd parts) ++ ");\n"
+        _ -> concat ["  rt->ar[" ++ show i ++ "] = " ++ value ++ ";\n"
+                    | (i, (_, value)) <- zip [0..] parts]
   pure (concatMap fst parts ++ stores)
 
 indirect :: [(String,Int)] -> LExpr -> [LExpr] -> Maybe (LExpr,[LExpr])
@@ -862,8 +866,7 @@ emitRegistered dest env bindings name args = do
     Just (lbl,_) -> do
       result <- resultSlot dest
       pure (code ++ "  " ++ temp result ++ " = uhs_construct(rt,&d" ++ show lbl ++ ",rt->ar);\n", result)
-    Nothing | tailPosition dest -> pure (code ++ "  rt->tail_fn = " ++ target ++ ";\n"
-      ++ "  rt->tail_call = " ++ arity ++ ";\n", 0)
+    Nothing | tailPosition dest -> pure (code ++ "  UHS_TAIL(" ++ target ++ "," ++ arity ++ ");\n", 0)
     Nothing -> do
       result <- resultSlot dest
       pure (code ++ "  " ++ temp result ++ " = uhs_call_known(rt, " ++ target ++ ", " ++ arity ++ ");\n", result)

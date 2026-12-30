@@ -65,13 +65,13 @@ the embedded runtime sources for development.
 
 ### Verified on x86-64 Windows, MinGW GCC 16.1.0
 
-The previous-seed bootstrap and `./build verify` reproduced the 4,743,609-byte
+The previous-seed bootstrap and `./build verify` reproduced the 4,409,896-byte
 C seed. It passed `gcc -std=c99 -pedantic-errors -fsyntax-only bootstrap/uhs.c`.
 All 79 frontend/renamer/type/Core unit tests and both direct runtime and ABI
 tests passed. The C-built compiler passed 13 diagnostics, 82 optimized
 programs and 81 unoptimized programs under GC stress. Only `Fusion` is
 skipped without optimization: its largest range contains 2^64 elements.
-GHC 9.8.4 agreed with this seed on 191 parity cases under the matrix
+GHC 9.8.4 agreed with this seed on 192 parity cases under the matrix
 above and on the four Hackage probes under GC stress. The suite caught
 incorrect prefix-minus binding, broken left sections, lossy Double output,
 escaping and empty-list/tuple rendering errors, invalid entry types, invalid
@@ -92,7 +92,27 @@ literal `float2Double (double2Float 1.1)` GHC 9.8.4 printed `1.1` at -O2
 and `1.100000023841858` at -O0; UHS retained the single-precision rounding
 in both modes. The runtime-input version agrees across the tested builds.
 
-### Static cells only for shared thunks
+### Compact argument and tail transfers
+
+The previous seed contained 14,313 argument writes and 6,972 tail transfers.
+`UHS_ARGS` reuses the ordered field stores for up to eight arguments after
+all allocating work is complete. Wider calls still use individual stores.
+`UHS_TAIL1` and `UHS_TAIL` distinguish unary application from a saturated
+call. `ArityPaths` exercises eight-way rotation, nine-argument calls,
+delayed fields and repeated movable arguments.
+
+Self-emission on identical sources produced 4,677,055 vs 4,325,255 module
+bytes. The executable grew 512 bytes to 4,102,144. Managed allocation was
+3,610,533,424 vs 3,569,247,440 bytes. Three alternating runs per release
+gave medians of 31.824 vs 31.206 s and 248.1 vs 248.2 MiB peak. Twelve
+rotating runs at `z` including startup gave medians of 61.02/56.48/44.22 ms
+for `KeepEvents` (`ce70421`/new split `-Os`, GHC `-O2`), 128.10/132.01/66.10
+for `IndexedRows`, 63.26/62.34/59.57 for `Threshold` and 176.24/184.10/117.97
+for `LinePieces`. All agreed at `!`, `T` and `z`; managed allocation at `z`
+matched between UHS versions. The GHC build reproduced the seed. Unmodified
+Koka 3.2.2 passed native, Node and diagnostic checks.
+
+### Static cells only for shared thunks (`ce70421`)
 
 Of the 3,096 generated static thunk registrations in `f8a35ec`, 2,932
 were for local entries that always allocated fresh cells. The emitter now

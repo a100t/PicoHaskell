@@ -167,6 +167,10 @@ typedef struct UhsRT {
   if (caps) memcpy(t+1, ((W *)node)+1, (caps)*sizeof(W)); \
   if (args) memcpy(t+1+(caps), argv, (args)*sizeof(W))
 #define UHS_RETURN(slot) do { rt->frames = frame.next; return t[slot]; } while (0)
+/* General unary application uses tail_arg. A saturated multi-argument
+   transfer has already installed every operand in the argument array. */
+#define UHS_TAIL1(fn,x) do { rt->tail_fn = (fn); rt->tail_arg = (x); rt->tail_call = 1; } while (0)
+#define UHS_TAIL(fn,n) do { rt->tail_fn = (fn); rt->tail_call = (n); } while (0)
 #define UHS_RECUR(first,n) do { \
   memcpy(t+(first),rt->ar,(n)*sizeof(W)); \
   memset(t+(first)+(n),0,sizeof t-((first)+(n))*sizeof(W)); \
@@ -395,11 +399,12 @@ static inline int uhs_force_cint(UhsRT *rt, W v) {
 #define UHS_PUT7(p,x,...) UHS_PUT1(p,x); UHS_PUT6(p,__VA_ARGS__)
 #define UHS_PUT8(p,x,...) UHS_PUT1(p,x); UHS_PUT7(p,__VA_ARGS__)
 #define UHS_PUT_PICK(a,b,c,d,e,f,g,h,fn,...) fn
-#define UHS_FIELDS(ptr,...) do { \
-  W *field_ = (ptr)+1; \
+#define UHS_STORES(ptr,...) do { \
+  W *field_ = (ptr); \
   UHS_PUT_PICK(__VA_ARGS__,UHS_PUT8,UHS_PUT7,UHS_PUT6,UHS_PUT5, \
                UHS_PUT4,UHS_PUT3,UHS_PUT2,UHS_PUT1,0)(field_,__VA_ARGS__); \
 } while (0)
+#define UHS_ARGS(...) UHS_STORES(rt->ar,__VA_ARGS__)
 
 /* For a fully lazy constructor, read frame slots only after allocation:
    a collection can rewrite them. Other fields are immediates or static
@@ -407,7 +412,7 @@ static inline int uhs_force_cint(UhsRT *rt, W v) {
 #define UHS_PACK(dst,id,...) do { \
   W *packed_ = (W *)uhs_alloc(rt,1 + d##id.size); \
   packed_[0] = (W)&d##id; \
-  UHS_FIELDS(packed_,__VA_ARGS__); \
+  UHS_STORES(packed_+1,__VA_ARGS__); \
   t[dst] = (W)packed_; \
 } while (0)
 
@@ -442,7 +447,7 @@ void uhs_bind_group(UhsRT *rt, W *slots, UhsInfo *const *infos, size_t count);
   UhsInfo *const infos_[] = { __VA_ARGS__ }; \
   uhs_bind_group(rt,t+(first),infos_,sizeof infos_/sizeof *infos_); \
 } while (0)
-#define UHS_CAPTURE(dst,...) UHS_FIELDS((W *)t[dst],__VA_ARGS__)
+#define UHS_CAPTURE(dst,...) UHS_STORES(((W *)t[dst])+1,__VA_ARGS__)
 
 /* For separate allocations the collector may run between cells. */
 static inline W uhs_closure(UhsRT *rt, UhsInfo *info) {
