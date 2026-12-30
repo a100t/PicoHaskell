@@ -1000,10 +1000,12 @@ W uhs_defer(UhsRT *rt, W fn, W x, W y) {
   if (fn == (W)uhs_fun_const && y) return x;
   if (y && fn && UHS_ISPTR(fn)) {
     UhsInfo *info = uhs_info_at((W *)fn);
-    if (info->tag == TAG_FUN && uhs_int_op((int)info->entry) &&
-        uhs_is_int_value(x) && uhs_is_int_value(y) &&
-        (info->entry <= L_MUL || uhs_int_value(y) != 0))
-      return uhs_int_binary(rt,(int)info->entry,x,y);
+    if (info->tag == TAG_FUN && uhs_int_op((int)info->entry)) {
+      W a = uhs_peek_int(x);
+      W b = a ? uhs_peek_int(y) : 0;
+      if (b && (info->entry <= L_MUL || uhs_int_value(b) != 0))
+        return uhs_int_binary(rt,(int)info->entry,a,b);
+    }
   }
   return uhs_make_node(rt,y ? &uhs_info_h_apply2 : &uhs_info_h_apply,y ? 3 : 2,fn,x,y);
 }
@@ -1185,13 +1187,17 @@ static W uhs_eval_slow(UhsRT *rt, W v) {
         W left = rt->ar[0], right = rt->ar[1];
         rt->tail_call = 0;
         rt->tail_fn = rt->ar[0] = rt->ar[1] = 0;
-        if (!UHS_ISIMM(left) || !UHS_ISIMM(right)) {
+        /* A shared operand may have been updated since this application
+           was delayed. Only unresolved operands need a pending frame. */
+        W a = uhs_peek_int(left);
+        W b = a ? uhs_peek_int(right) : 0;
+        if (!b) {
           uhs_suspend_int(rt, v, op, right);
           if (trap) trap->updates = update.prev;
           v = left;
           continue;
         }
-        result = uhs_int_binary(rt, op, left, right);
+        result = uhs_int_binary(rt, op, a, b);
       } else if (rt->tail_call) {
         W tail_fn = rt->tail_fn;
         W tail_arg = rt->tail_arg;

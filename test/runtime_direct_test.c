@@ -345,6 +345,42 @@ static void check_delayed_calls(UhsRT *rt) {
   rt->frames = frame.next;
 }
 
+/* Keep the original update cells rather than the return values of eval.
+   A pending calculation may become ready through either alias. */
+static void check_updated_operands(UhsRT *rt) {
+  W s[5] = {0};
+  UhsFrame frame = {rt->frames,s,5};
+  rt->frames = &frame;
+  int calls = thunk_entries;
+  s[0] = uhs_closure(rt,&i_thunk);
+  s[1] = uhs_defer(rt,uhs_builtin("+"),s[0],UHS_MKINT(1));
+  check(thunk_entries == calls && !uhs_ready_int(s[1]),"defer entered an unresolved input");
+  check(as_int(rt,s[0]) == 42,"first demand on aliased operand");
+  check(as_int(rt,s[1]) == 43 && thunk_entries == calls+1,"delayed arithmetic lost sharing");
+  size_t before = rt->alloced;
+  W v = uhs_defer(rt,uhs_builtin("-"),s[1],s[0]);
+  check(v == UHS_MKINT(1) && before == rt->alloced,"updated integers still allocated a thunk");
+  s[2] = uhs_mk_cons(rt,UHS_MKINT(0),uhs_mk_nil(rt));
+  s[2] = uhs_defer(rt,uhs_builtin("head"),s[2],0);
+  check(as_int(rt,s[2]) == 0 && uhs_ready_int(s[2]),"updated zero not recognized");
+  s[3] = uhs_defer(rt,uhs_builtin("div"),s[1],s[2]);
+  check(s[3] && UHS_ISPTR(s[3]) && uhs_info_at((W *)s[3])->tag == TAG_THUNK,
+        "zero divisor was evaluated speculatively");
+  s[2] = uhs_mk_int(rt,INT64_MAX);
+  s[3] = uhs_mk_cons(rt,s[2],uhs_mk_nil(rt));
+  s[3] = uhs_defer(rt,uhs_builtin("head"),s[3],0);
+  check(uhs_eval(rt,s[3]) == s[2],"lost boxed input");
+  while (rt->hpLim - rt->hp >= 3) (void)uhs_mk_cons(rt,UHS_MKINT(0),uhs_mk_nil(rt));
+  s[4] = uhs_defer(rt,uhs_builtin("+"),s[3],v);
+  check(uhs_is_int_value(s[4]) && uhs_int_value(s[4]) == INT64_MIN,"boxed arithmetic result");
+  /* A cyclic update must not hang a speculative check. Restore the cell
+     before handing the heap back to the rest of the test. */
+  ((W *)s[0])[1] = s[0];
+  check(!uhs_ready_int(s[0]) && !uhs_ready_int(UHS_MKCHAR('a')),"invalid ready Int");
+  ((W *)s[0])[1] = UHS_MKINT(42);
+  rt->frames = frame.next;
+}
+
 /* Mixed sizes and a cycle. After initialization keep just one interior
    closure; its zero-capture neighbor collects while being updated. */
 static void check_group(UhsRT *rt) {
@@ -801,6 +837,7 @@ int main(int argc, char **argv) {
   check_literal_order(rt);
   check_list_runs(rt);
   check_delayed_calls(rt);
+  check_updated_operands(rt);
   check_group(rt);
   check_ranges(rt);
   check_slices(rt);

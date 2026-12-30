@@ -65,13 +65,13 @@ the embedded runtime sources for development.
 
 ### Verified on x86-64 Windows, MinGW GCC 16.1.0
 
-The previous-seed bootstrap and `./build verify` reproduced the 4,411,151-byte
+The previous-seed bootstrap and `./build verify` reproduced the 4,411,883-byte
 C seed. It passed `gcc -std=c99 -pedantic-errors -fsyntax-only bootstrap/uhs.c`.
 All 79 frontend/renamer/type/Core unit tests and both direct runtime and ABI
 tests passed. The C-built compiler passed 13 diagnostics, 82 optimized
 programs and 81 unoptimized programs under GC stress. Only `Fusion` is
 skipped without optimization: its largest range contains 2^64 elements.
-GHC 9.8.4 agreed with this seed on 192 parity cases under the matrix
+GHC 9.8.4 agreed with this seed on 193 parity cases under the matrix
 above and on the four Hackage probes under GC stress. The suite caught
 incorrect prefix-minus binding, broken left sections, lossy Double output,
 escaping and empty-list/tuple rendering errors, invalid entry types, invalid
@@ -92,7 +92,31 @@ literal `float2Double (double2Float 1.1)` GHC 9.8.4 printed `1.1` at -O2
 and `1.100000023841858` at -O0; UHS retained the single-precision rounding
 in both modes. The runtime-input version agrees across the tested builds.
 
-### Release closure headers during C emission
+### Reuse completed operands in delayed Int arithmetic
+
+`uhs_peek_int` follows up to eight completed updates without entering an
+operand. The runtime can skip an arithmetic thunk at construction, or the
+pending frame when a delayed calculation becomes ready. A zero divisor
+still defers division until demanded. `UpdatedOperands` and the direct
+runtime test cover sharing, cached exceptions, boxed results, cycles and
+collection. Rebuild the split runtime. On a frozen self-module `gcov`
+counted 9,820,516 vs 172,860 calls to `uhs_suspend_int`.
+
+On identical final sources, self-emission allocated 3,571,095,176 vs
+3,244,853,000 bytes, copied 3,997,186,328 vs 3,713,582,248 bytes and
+collected 176 vs 167 times. Three alternating release runs per build gave
+medians of 31.481 vs 27.418 s and 243.1 MiB peak for both. The executable
+grew 512 bytes. `GroupRows` at `z` allocated 9,747,704 vs 8,832,632 bytes,
+though copies rose from 14,920,136 to 15,733,984 bytes. `ReadyNumbers`
+already had ready operands after collection and allocation was unchanged.
+Twelve rotating runs including startup gave medians of 85.49/87.97/78.49 ms
+for `GroupRows` (`0fc394c`/new split `-Os`, GHC `-O2`), 80.36/77.44/62.88
+for `ReadyNumbers`, 81.61/76.15/66.54 for `Threshold`, 54.76/50.85/58.84
+for `Selection` and 147.03/158.67/68.76 for `IndexedRows`. All agreed at
+`!`, `T` and `z`. The GHC build reproduced the seed. Unmodified Koka 3.2.2
+passed native, Node and diagnostic checks.
+
+### Release closure headers during C emission (`0fc394c`)
 
 The registration list used to retain every rendered closure header until
 the end of the module. `Emit` now shares the decision to register a root
