@@ -65,7 +65,7 @@ the embedded runtime sources for development.
 
 ### Verified on x86-64 Windows, MinGW GCC 16.1.0
 
-The previous-seed bootstrap and `./build verify` reproduced the 4,409,896-byte
+The previous-seed bootstrap and `./build verify` reproduced the 4,411,151-byte
 C seed. It passed `gcc -std=c99 -pedantic-errors -fsyntax-only bootstrap/uhs.c`.
 All 79 frontend/renamer/type/Core unit tests and both direct runtime and ABI
 tests passed. The C-built compiler passed 13 diagnostics, 82 optimized
@@ -92,7 +92,24 @@ literal `float2Double (double2Float 1.1)` GHC 9.8.4 printed `1.1` at -O2
 and `1.100000023841858` at -O0; UHS retained the single-precision rounding
 in both modes. The runtime-input version agrees across the tested builds.
 
-### Compact argument and tail transfers
+### Release closure headers during C emission
+
+The registration list used to retain every rendered closure header until
+the end of the module. `Emit` now shares the decision to register a root
+and renders the declaration and registration separately. The `db5200c`
+and new compilers produced identical 4,326,571-byte modules on the final
+compiler sources. The `GroupRows`, `IndexedRows` and `LinePieces` modules
+also matched.
+
+Self-emission copied 4,273,606,256 vs 3,997,160,080 bytes and collected
+179 vs 176 times. Maximum live bytes fell from 71,748,864 to 66,511,888,
+though managed allocation rose from 3,569,417,344 to 3,570,921,640 bytes.
+Three alternating release runs per build gave medians of 33.060 vs 29.715 s
+and 248.2 vs 243.1 MiB peak. The executable grew 1,024 bytes. The GHC
+build reproduced the seed; unmodified Koka 3.2.2 passed native, Node and
+diagnostic checks.
+
+### Compact argument and tail transfers (`db5200c`)
 
 The previous seed contained 14,313 argument writes and 6,972 tail transfers.
 `UHS_ARGS` reuses the ordered field stores for up to eight arguments after

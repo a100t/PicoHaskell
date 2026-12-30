@@ -78,8 +78,10 @@ emitModule mainName (LModule closures tops constructors) =
           functions = filter keep closureLabels
           values = filter keep constructorLabels
           topNames = indexNames [(n,()) | n <- tops]
-          headers = map (emitClosureInfo env topNames) functions
-          infos = map fst headers ++ map emitConstructorInfo values
+          -- Registration is emitted last. Share only the root decision;
+          -- keeping rendered headers here retains every character until main.
+          headers = [(lbl,cl,staticRoot env topNames cl) | (lbl,cl) <- functions]
+          infos = map emitClosureInfo headers ++ map emitConstructorInfo values
           entryCodes = validateArities closures constructors >> mapM (emitClosure env) functions
       in case entryCodes of
         Left err -> Left err
@@ -88,7 +90,8 @@ emitModule mainName (LModule closures tops constructors) =
                 [lbl | (lbl, ConInfo _ _ arity _) <- values, arity > 0]
               registrations = (if atId False 0 live then foldSteps functions else "") ++
                 (if atId False 1 live then byteMaps functions else "") ++
-                foldDemands functions ++ concatMap snd headers
+                foldDemands functions ++ concat ["  uhs_register_static(" ++ nodeName lbl ++ ");\n"
+                                                | (lbl,_,True) <- headers]
               mainCode = emitMain mainLabel registrations
               prototypes = [workerSignature lbl (length params) ++ ";\n"
                            | (lbl,LClosure _ _ _ params (LWorker _ _ _)) <- functions]
@@ -159,20 +162,21 @@ validateArities closures constructors
   | otherwise = Right ()
 
 -- A capture-free local thunk still gets a fresh cell at each allocation
--- unless emitLet explicitly shares it. Keep the node and its registration
--- together: an updated static thunk must stay visible to the collector.
-emitClosureInfo :: ModEnv -> Names () -> (Int, LClosure) -> (String,String)
-emitClosureInfo env tops (lbl, closure@(LClosure name kind captures params _)) =
+-- unless emitLet explicitly shares it. Updated static thunks must stay
+-- visible to the collector; immutable functions never need registration.
+staticRoot :: ModEnv -> Names () -> LClosure -> Bool
+staticRoot env tops cl@(LClosure name LThunk [] _ _) = case findName name tops of
+  Just _ -> True
+  Nothing -> sharedClosure env cl
+staticRoot _ _ _ = False
+
+emitClosureInfo :: (Int,LClosure,Bool) -> String
+emitClosureInfo (lbl,LClosure _ kind captures params _,root) =
   let header = show lbl ++ "," ++ kindTag kind ++ ","
       args = show (length params) ++ ");\n"
-      node = "UHS_STATIC(" ++ header ++ args
-      info = "UHS_INFO(" ++ header ++ show (length captures) ++ "," ++ args
-      top = case findName name tops of { Just _ -> True; _ -> False }
-  in case kind of
-    LFun | null captures -> (node,"")
-    LThunk | null captures && (top || sharedClosure env closure) ->
-      (node,"  uhs_register_static(" ++ nodeName lbl ++ ");\n")
-    _ -> (info,"")
+      shared = case kind of { LFun -> null captures; LThunk -> root }
+  in if shared then "UHS_STATIC(" ++ header ++ args
+     else "UHS_INFO(" ++ header ++ show (length captures) ++ "," ++ args
 
 kindTag :: LKind -> String
 kindTag LFun = "TAG_FUN"
