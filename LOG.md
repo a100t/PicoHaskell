@@ -65,13 +65,13 @@ the embedded runtime sources for development.
 
 ### Verified on x86-64 Windows, MinGW GCC 16.1.0
 
-The previous-seed bootstrap and `./build verify` reproduced the 4,938,873-byte
+The previous-seed bootstrap and `./build verify` reproduced the 4,831,038-byte
 C seed. It passed `gcc -std=c99 -pedantic-errors -fsyntax-only bootstrap/uhs.c`.
 All 79 frontend/renamer/type/Core unit tests and both direct runtime and ABI
 tests passed. The C-built compiler passed 13 diagnostics, 82 optimized
 programs and 81 unoptimized programs under GC stress. Only `Fusion` is
 skipped without optimization: its largest range contains 2^64 elements.
-GHC 9.8.4 agreed with this seed on 189 parity cases under the matrix
+GHC 9.8.4 agreed with this seed on 190 parity cases under the matrix
 above and on the four Hackage probes under GC stress. The suite caught
 incorrect prefix-minus binding, broken left sections, lossy Double output,
 escaping and empty-list/tuple rendering errors, invalid entry types, invalid
@@ -92,7 +92,28 @@ literal `float2Double (double2Float 1.1)` GHC 9.8.4 printed `1.1` at -O2
 and `1.100000023841858` at -O0; UHS retained the single-precision rounding
 in both modes. The runtime-input version agrees across the tested builds.
 
-### Ordered stores for small constructors and closures
+### Combine adjacent literal chunks
+
+For `concat` applied to a closed list of string literals the graph can
+replace the outer spine and concat loop with literal prefixes. Each merge
+covers at most eight adjacent pieces and stops at 1,920 characters for C
+strings or 256 for counted arrays. `LiteralChunks` checks NUL, Unicode,
+escaping, lazy tails and local shadowing. `StringBlocks` at `z` used
+57,446,840 vs 28,762,784 managed bytes and generated 23 vs 11 entries.
+Twelve rotating runs including startup gave medians of 126.29/59.86/65.57
+ms (`ff7a13b`/new split `-Os`, GHC `-O2`), 147.96/139.22/47.10 for
+`StatusText` and 233.86/215.38/157.33 for `LinePieces`. All agreed at `!`,
+`T` and `z`.
+
+Self-emission on identical sources produced 4,884,444 vs 4,766,388 C bytes,
+13,372 vs 12,902 entries and 62,664 vs 61,131 static frame slots. Allocation
+fell from 3,659,002,080 to 3,613,308,488 bytes and the executable shrank by
+133,632 bytes to 4,187,648. Three alternating release runs per build gave
+medians of 30.502 vs 32.433 s and 249.4 vs 247.6 MiB peak. The GHC-built
+compiler reproduced the seed. Unmodified Koka 3.2.2 passed native, Node
+and diagnostic checks.
+
+### Ordered stores for small constructors and closures (`ff7a13b`)
 
 `UHS_FIELDS` expands one to eight nonallocating field reads into ordered
 stores after allocation. The old temporary array and `memcpy` cost code

@@ -5,7 +5,7 @@
 -- be compiled by MicroHs.
 
 module Uhs.Core
-  ( Literal(..), immediateInt, Expr(..), Bind(..), Clause(..), Right(..), Pattern(..)
+  ( Literal(..), immediateInt, literalByte, Expr(..), Bind(..), Clause(..), Right(..), Pattern(..)
   , ConInfo(..), CoreModule(..), desugarModule, liveProgram, liveLet, freeVarsExpr, lambdaSpine, Demand(..)
   , LModule(..), LClosure(..), LKind(..), LExpr(..), LBind(..), LClause(..)
   , LRight(..), IntTerm(..), IntBody(..), Entry(..), NativeType(..), foreignClosures, closureConvert, closureConvertWith
@@ -23,6 +23,10 @@ data Literal = LInt Int | LChar Char | LDouble String | LString String
 -- Two tag bits and a sign bit must fit even on a 32-bit target.
 immediateInt :: Int -> Bool
 immediateInt n = n >= -536870912 && n < 536870912
+
+-- Characters representable in an escaped, NUL-terminated C literal.
+literalByte :: Char -> Bool
+literalByte c = c == '\n' || c == '\t' || (c >= ' ' && c <= '~')
 
 data Expr
   = Var String

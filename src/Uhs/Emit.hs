@@ -907,10 +907,8 @@ stringLiteral text rest = case stringData text of
 -- code points for NULs, non-ASCII and strings beyond C99's literal limit.
 stringData :: String -> (String,String)
 stringData text
-  | length text <= 2047 && all printable text = ("string","\"" ++ cEscape text ++ "\"")
+  | length text <= 2047 && all literalByte text = ("string","\"" ++ cEscape text ++ "\"")
   | otherwise = ("chars",charData text)
-  where
-    printable c = c == '\n' || c == '\t' || (c >= ' ' && c <= '~')
 
 charData :: String -> String
 charData text = "(const uint32_t[]){" ++ concatMap (\c -> show (fromEnum c) ++ ",") text

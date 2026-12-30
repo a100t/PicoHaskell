@@ -482,6 +482,7 @@ optimizeModule prelude (TypeInfo env) ds core@(CoreModule binds cons) = do
     consumer (Var "null") (App (App (Var ":") _) _) = [Var "False"]
     consumer (Var "null") (App (App (Var "map") _) xs) = [App (Var "null") xs]
     consumer (Var "concat") (App (App (Var "map") f) xs) = [call "concatMap" f xs]
+    consumer (Var "concat") xs = [text | Just text <- [literalChunks xs]]
     consumer (Var "head") (App (App (Var ":") h) _) = [h]
     consumer (Var "tail") (App (App (Var ":") _) t) = [t]
     consumer (Var "fst") (App (App (Var "(,)") a) _) = [a]
@@ -568,6 +569,25 @@ guardedFusion pairs (LModule cs tops cons) = LModule (map attach cs) tops cons
 
 call :: String -> Expr -> Expr -> Expr
 call op x y = App (App (Var op) x) y
+
+-- A closed list of string literals needs neither an outer list nor a
+-- concat loop. Build one smaller alternative, grouping only adjacent
+-- pieces. Bound each merge and never chase a variable or a lazy suffix.
+literalChunks :: Expr -> Maybe Expr
+literalChunks (App (App (Var ":") (Lit (LString s))) xs) = collect 7 (length s) (all literalByte s) [s] xs
+  where
+    -- Allow for C escapes in a string, or decimal codes in a wide array.
+    collect n used narrow parts (App (App (Var ":") (Lit (LString t))) ts)
+      | n > 0 && size <= 1920 && (size <= 256 || bytes) =
+          collect (n-1) size bytes (t:parts) ts
+      where size = used + length t
+            bytes = narrow && all literalByte t
+    collect _ _ _ parts rest =
+      let chunk = Lit (LString (foldl1 (flip (++)) parts))
+      in case rest of
+        Var "[]" -> Just chunk
+        _ -> fmap (call "++" chunk) (literalChunks rest)
+literalChunks _ = Nothing
 
 -- Share two ordinary lazy producers across all indexed zip sites. Keep
 -- the endpoint test inside the tail. At maxBound a range on the right
