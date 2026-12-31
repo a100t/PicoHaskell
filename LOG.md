@@ -65,13 +65,13 @@ the embedded runtime sources for development.
 
 ### Verified on x86-64 Windows, MinGW GCC 16.1.0
 
-The previous-seed bootstrap and `./build verify` reproduced the 4,419,288-byte
+The previous-seed bootstrap and `./build verify` reproduced the 4,419,827-byte
 C seed. It passed `gcc -std=c99 -pedantic-errors -fsyntax-only bootstrap/uhs.c`.
 All 79 frontend/renamer/type/Core unit tests and both direct runtime and ABI
 tests passed. The C-built compiler passed 13 diagnostics, 82 optimized
 programs and 81 unoptimized programs under GC stress. Only `Fusion` is
 skipped without optimization: its largest range contains 2^64 elements.
-GHC 9.8.4 agreed with this seed on 196 parity cases under the matrix
+GHC 9.8.4 agreed with this seed on 197 parity cases under the matrix
 above and on the four Hackage probes under GC stress. The suite caught
 incorrect prefix-minus binding, broken left sections, lossy Double output,
 escaping and empty-list/tuple rendering errors, invalid entry types, invalid
@@ -92,7 +92,29 @@ literal `float2Double (double2Float 1.1)` GHC 9.8.4 printed `1.1` at -O2
 and `1.100000023841858` at -O0; UHS retained the single-precision rounding
 in both modes. The runtime-input version agrees across the tested builds.
 
-### Filter before mapping in a single fold
+### Release strict right-fold buffers on exceptions
+
+The right fold roots its advancing input directly. A reducer proved to
+demand the tail first can store 32 pending heads locally. Larger vectors
+are linked to the current task's exception boundary and freed on normal
+return or before `longjmp`. Nested reductions have independent owners.
+Rebuild the split runtime for this change.
+
+Tracking native `realloc` and `free` in a separate 128-word GC-debug
+runtime showed 70 outstanding right-fold buffers (532,480 bytes) after
+the 60 caught exceptions in `FoldUnwind` on `ba733b7`, and none after the
+fix. Peak tracked storage fell from 598,016 to 65,536 bytes. `RightChecks`
+at `z` made 3,920 vs 16 calls to `realloc`. Managed allocation was
+13,955,928 bytes for both. Twelve rotating runs including startup gave
+medians of 98.48/94.03/39.38 ms (old/new split `-Os`, GHC `-O2`), with
+55.57/48.36/43.86 on `KeepEvents` and 119.46/117.89/65.63 on `WeightedTotals`.
+All agreed at `!`, `T` and `z`. On identical final sources the release
+compilers emitted the same 4,333,984-byte module. Three alternating runs
+per build gave medians of 24.031 vs 25.369 s and 244.5 MiB peak for both.
+The executable remained 4,109,824 bytes. The GHC build reproduced the seed;
+unmodified Koka 3.2.2 passed native, Node and diagnostic checks.
+
+### Filter before mapping in a single fold (`ba733b7`)
 
 The graph can feed `map f (filter p xs)` directly into the strict fold
 loop on lists, bytes and Unicode text. The loop roots both callbacks, the

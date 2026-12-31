@@ -1095,14 +1095,33 @@ typedef struct UhsUpdate {
   struct UhsUpdate *prev;
 } UhsUpdate;
 
+/* Native scratch buffers can outlive their C scope if evaluating a lazy
+   input throws. Link their owners to the current exception boundary. */
+typedef struct UhsScratch {
+  struct UhsScratch *prev;
+  void *data;
+} UhsScratch;
+
 typedef struct UhsTrap {
   jmp_buf jump;
   UhsUpdate *updates;
+  UhsScratch *scratch;
   UhsRoot *roots;
   UhsFrame *frames;
   size_t pending, stack;
   W *arp, *failure;
 } UhsTrap;
+
+static void uhs_scratch_begin(UhsRT *rt, UhsScratch *s) {
+  s->data = NULL;
+  s->prev = rt->trap ? rt->trap->scratch : NULL;
+  if (rt->trap) rt->trap->scratch = s;
+}
+
+static void uhs_scratch_end(UhsRT *rt, UhsScratch *s) {
+  if (rt->trap) rt->trap->scratch = s->prev;
+  free(s->data);
+}
 
 static void uhs_failed_update(W target, W failure) {
   W *node = (W *)target;
@@ -1124,6 +1143,7 @@ static void uhs_unwind(UhsRT *rt, W failure) {
     rt->pending.count -= 4;
     uhs_failed_update(rt->pending.slots[rt->pending.count],failure);
   }
+  while (trap->scratch) uhs_scratch_end(rt,trap->scratch);
   rt->roots = trap->roots;
   rt->frames = trap->frames;
   rt->sp = rt->spBase - trap->stack;
@@ -2274,87 +2294,73 @@ static int uhs_fold_forces_tail(UhsRT *rt, W f) {
          info->entry-1000 < rt->force_last_count && rt->force_last[info->entry-1000];
 }
 
-/* Store the untouched heads as GC roots, then reduce from the right with
-   a bounded C stack. This is only called for nonempty spines. */
-static W uhs_strict_foldr(UhsRT *rt, W f, W z, W xs) {
-  W slots[3] = {f,z,xs};
-  UhsFrame roots = {rt->frames,slots,3};
-  UhsFrame heads = {&roots,NULL,0};
-  size_t capacity = 0;
+/* The caller roots the reducer, seed and advancing cursor. Save the
+   untouched heads, starting with the already matched first cell. */
+static W uhs_strict_foldr(UhsRT *rt, W *slots) {
+  W local[32];
+  UhsFrame heads = {rt->frames,local,0};
+  size_t capacity = sizeof local / sizeof *local;
+  UhsScratch storage;
+  uhs_scratch_begin(rt,&storage);
   rt->frames = &heads;
-  for (;;) {
-    slots[2] = uhs_eval(rt,slots[2]);
-    if (UHS_ISIMM(slots[2])) uhs_die("foldr: expected list");
-    int tag = uhs_info_at((W *)slots[2])->tag;
-    if (tag == 3) break;
-    if (tag != 2) uhs_die("foldr: expected list");
+  int tag;
+  do {
     if (heads.count == capacity) {
       if (capacity > SIZE_MAX/sizeof(W)/2) uhs_die("foldr: list too long");
-      capacity = capacity ? 2*capacity : 64;
-      heads.slots = realloc(heads.slots,capacity*sizeof(W));
-      if (!heads.slots) uhs_die("out of memory (foldr)");
+      capacity *= 2;
+      storage.data = realloc(storage.data,capacity*sizeof(W));
+      if (!storage.data) uhs_die("out of memory (foldr)");
+      if (heads.count == sizeof local / sizeof *local) memcpy(storage.data,local,sizeof local);
+      heads.slots = storage.data;
     }
     heads.slots[heads.count++] = ((W *)slots[2])[1];
     slots[2] = ((W *)slots[2])[2];
-  }
+    tag = uhs_match_tag(rt,&slots[2]);
+  } while (tag == 2);
+  if (tag != 3) uhs_die("foldr: expected list");
   while (heads.count) {
     slots[1] = uhs_eval(rt,slots[1]);
     slots[1] = uhs_apply2(rt,slots[0],heads.slots[--heads.count],slots[1],0);
   }
-  rt->frames = roots.next;
-  free(heads.slots);
+  rt->frames = heads.next;
+  uhs_scratch_end(rt,&storage);
   return slots[1];
 }
 
-static W uhs_b_foldr(UhsRT *rt, W f, W z, W xs) {
-  UhsRoot rf, rz, rx;
+static W uhs_b_foldr(UhsRT *rt, W *args) {
+  W s[] = {args[0],args[1],args[2]};
+  UhsFrame frame = {rt->frames,s,3};
   W result;
-  uhs_push_root(rt, &rf, &f);
-  uhs_push_root(rt, &rz, &z);
-  uhs_push_root(rt, &rx, &xs);
+  rt->frames = &frame;
+  if (args == rt->ar) rt->ar[2] = 0;
   /* These exact closures are associative and strict in both operands. A
      lazy or unknown reducer still gets a shared thunk for the recursive call. */
-  if (f == (W)uhs_fun_add || f == (W)uhs_fun_mul) {
-    int add = f == (W)uhs_fun_add;
+  int tag = uhs_match_tag(rt,&s[2]);
+  if (s[0] == (W)uhs_fun_add || s[0] == (W)uhs_fun_mul) {
+    int add = s[0] == (W)uhs_fun_add;
     int64_t acc = add ? 0 : 1;
-    for (;;) {
-      int64_t x;
-      xs = uhs_eval(rt, xs);
-      if (UHS_ISIMM(xs)) uhs_die("foldr: expected list");
-      if (uhs_info_at((W *)xs)->tag == 3) break;
-      if (uhs_info_at((W *)xs)->tag != 2) uhs_die("foldr: expected list");
-      x = uhs_expect_int(rt, ((W *)xs)[1]);
+    while (tag == 2) {
+      int64_t x = uhs_expect_int(rt,((W *)s[2])[1]);
       acc = add ? uhs_int_add(acc, x) : uhs_int_mul(acc, x);
-      xs = ((W *)xs)[2];
+      s[2] = ((W *)s[2])[2];
+      tag = uhs_match_tag(rt,&s[2]);
     }
-    result = uhs_mk_int(rt, add ? uhs_int_add(acc, uhs_expect_int(rt, z))
-                                : uhs_int_mul(acc, uhs_expect_int(rt, z)));
-    uhs_pop_root(rt, &rx);
-    uhs_pop_root(rt, &rz);
-    uhs_pop_root(rt, &rf);
-    return result;
-  }
-  xs = uhs_eval(rt, xs);
-  if (xs == 0 || UHS_ISIMM(xs)) { uhs_die("foldr: expected list"); result = 0; }
-  else if ((uhs_info_at((W *)xs))->tag == 3) result = z;
-  else if ((uhs_info_at((W *)xs))->tag == 2) {
-    f = uhs_eval(rt,f);
-    if (uhs_fold_forces_tail(rt,f)) {
-      result = uhs_strict_foldr(rt,f,z,xs);
-      uhs_pop_root(rt,&rx);
-      uhs_pop_root(rt,&rz);
-      uhs_pop_root(rt,&rf);
-      return result;
+    if (tag != 3) uhs_die("foldr: expected list");
+    int64_t z = uhs_expect_int(rt,s[1]);
+    result = uhs_mk_int(rt,add ? uhs_int_add(acc,z) : uhs_int_mul(acc,z));
+  } else if (tag == 3) result = s[1];
+  else if (tag == 2) {
+    s[0] = uhs_eval(rt,s[0]);
+    if (uhs_fold_forces_tail(rt,s[0])) result = uhs_strict_foldr(rt,s);
+    else {
+      W rest = uhs_make_node(rt,&uhs_info_h_foldr,3,s[0],s[1],((W *)s[2])[2]);
+      result = uhs_apply2(rt,s[0],((W *)s[2])[1],rest,0);
     }
-    W rest = uhs_make_node(rt, &uhs_info_h_foldr, 3, f, z, ((W *)xs)[2]);
-    result = uhs_apply2(rt,f,((W *)xs)[1],rest,0);
   } else {
     uhs_die("foldr: expected list");
     result = 0;
   }
-  uhs_pop_root(rt, &rx);
-  uhs_pop_root(rt, &rz);
-  uhs_pop_root(rt, &rf);
+  rt->frames = frame.next;
   return result;
 }
 
@@ -3446,6 +3452,10 @@ int uhs_compare_test(UhsRT *rt, W fn, W x, W y) {
 }
 
 static W uhs_runtime_invoke(UhsRT *rt, int label, W node, int argc, W *argv) {
+  /* The fold installs its own advancing roots. Do not retain the whole
+     input in the generic argument roots while traversing the spine. */
+  if (label == L_FOLDR) return uhs_b_foldr(rt,argv);
+  if (label == L_H_FOLDR) return uhs_b_foldr(rt,((W *)node)+1);
   if (label >= L_EQ && label <= L_GE)
     return uhs_bool(uhs_relation(rt,label,argv[0],argv[1]));
   if (label >= L_LIST_LOOKUP && label <= L_LIST_NOT_ELEM)
@@ -3917,7 +3927,6 @@ static W uhs_runtime_invoke(UhsRT *rt, int label, W node, int argc, W *argv) {
       break;
     case L_MAP: result = uhs_b_map(rt, a, b); break;
     case L_FILTER: result = uhs_b_filter(rt, a, b); break;
-    case L_FOLDR: result = uhs_b_foldr(rt, a, b, c); break;
     case L_ANDLIST: case L_ORLIST: case L_LIST_ANY: case L_LIST_ALL:
     case L_PACKED_ANY: case L_PACKED_ALL: {
       int all = label == L_ANDLIST || label == L_LIST_ALL || label == L_PACKED_ALL;
@@ -4124,9 +4133,6 @@ static W uhs_runtime_invoke(UhsRT *rt, int label, W node, int argc, W *argv) {
     case L_H_APPEND: result = uhs_b_append(rt, ((W *)node)[1], ((W *)node)[2]); break;
     case L_H_MAP: result = uhs_b_map(rt, ((W *)node)[1], ((W *)node)[2]); break;
     case L_H_FILTER: result = uhs_b_filter(rt, ((W *)node)[1], ((W *)node)[2]); break;
-    case L_H_FOLDR:
-      result = uhs_b_foldr(rt, ((W *)node)[1], ((W *)node)[2], ((W *)node)[3]);
-      break;
 
     case L_H_IO_PRINT: {
       W string = uhs_b_show(rt, ((W *)node)[1]);
@@ -4301,6 +4307,7 @@ static int uhs_step(UhsRT *rt, UhsTask *task, size_t *ids) {
   UhsTrap *trap = &task->trap;
   int status;
   trap->updates = NULL;
+  trap->scratch = NULL;
   trap->roots = rt->roots;
   trap->frames = rt->frames;
   trap->pending = rt->pending.count;
