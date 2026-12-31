@@ -1219,6 +1219,7 @@ literalCheck scrut failure literal = case literal of
 foldBuiltins, reductionBuiltins :: [(String, (String, Int))]
 foldBuiltins =
   [ ("\0foldFilter",("foldFilter",4)), ("\0foldMap",("foldMap",4))
+  , ("\0foldSelect",("foldSelect",5)), ("\0selectPacked",("selectPacked",5))
   , ("\0foldPacked",("foldPacked",4)), ("\0filterPacked",("filterPacked",4)) ]
 reductionBuiltins =
   [ ("\0sumPacked",("sumPacked",2)), ("\0productPacked",("productPacked",2)), ("\0countPacked",("countPacked",2)) ]

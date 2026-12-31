@@ -18,8 +18,11 @@ static UhsInfo i_gc_code = { 1006, TAG_FUN, 0, 1, "test-gc-code" };
 static W f_gc_code[1] = { (W)&i_gc_code };
 static UhsInfo i_chunk = { 1007, TAG_FUN, 0, 1, "test-chunk" };
 static W f_chunk[1] = { (W)&i_chunk };
+static UhsInfo i_accept = { 1008, TAG_FUN, 0, 1, "test-accept" };
+static W f_accept[1] = { (W)&i_accept };
 extern W uhs_fun_sumPacked[], uhs_fun_productPacked[], uhs_fun_countPacked[], uhs_fun_foldPacked[];
 extern W uhs_fun_foldMap[];
+extern W uhs_fun_foldSelect[], uhs_fun_selectPacked[];
 extern W uhs_fun_listTake[], uhs_fun_listDrop[], uhs_fun_listLast[], uhs_fun_lengthTake[];
 extern W uhs_fun_listDropWhile[], uhs_fun_lengthWhile[];
 extern W uhs_fun_reverseTake[];
@@ -77,6 +80,10 @@ W uhs_invoke(UhsRT *rt, int label, W node, int argc, W *argv) {
       if (chunk_entries % 17 == 0) uhs_gc(rt);
       return UHS_INTVAL(item) ? uhs_mk_cons(rt,item,uhs_mk_nil(rt)) : uhs_mk_nil(rt);
     }
+    case 1008:
+      memset(rt->ar,0,sizeof rt->ar);
+      uhs_gc(rt);
+      return (W)true_node;
     default:
       uhs_die("bad generated label");
       return 0;
@@ -654,11 +661,24 @@ static void check_packed_folds(UhsRT *rt) {
   check(byte_calls == 6,"byte worker dispatch");
   rt->roots = owner.next;
   uhs_register_byte_maps(NULL);
+
+  /* The predicate invalidates the argument registers and moves the
+     owner before the mapper and cursor resume. */
+  rt->ar[0] = uhs_builtin("+"); rt->ar[1] = UHS_MKINT(1);
+  rt->ar[2] = (W)f_gc_code; rt->ar[3] = (W)f_accept; rt->ar[4] = bytes;
+  result = uhs_call_known(rt,(W)uhs_fun_selectPacked,5);
+  check(as_int(rt,result) == 10,"selected byte fold lost its owner");
 }
 
 /* An overflowing intermediate would require a box if materialized. The
    mapper moves the remaining spine and clears the registers at every step. */
 static void check_list_fold(UhsRT *rt) {
+  W row = uhs_mk_cons(rt,UHS_MKINT(42),uhs_mk_nil(rt));
+  rt->ar[4] = uhs_mk_cons(rt,row,uhs_mk_nil(rt));
+  rt->ar[0] = uhs_builtin("+"); rt->ar[1] = UHS_MKINT(1);
+  rt->ar[2] = uhs_builtin("head"); rt->ar[3] = (W)f_accept;
+  W selected = uhs_call_known(rt,(W)uhs_fun_foldSelect,5);
+  check(as_int(rt,selected) == 43,"selected fold lost its item during predicate GC");
   W xs = uhs_mk_string(rt,"abc");
   rt->ar[3] = xs;
   rt->ar[1] = uhs_mk_int(rt,INT64_MAX);

@@ -639,6 +639,7 @@ enum {
   L_LIST_ANY, L_LIST_ALL, L_PACKED_ANY, L_PACKED_ALL,
   L_LIST_TAKE_WHILE, L_LIST_DROP_WHILE, L_LENGTH_WHILE, L_PACKED_WHILE,
   L_REVERSE_TAKE, L_REVERSE_HEAD,
+  L_FOLD_SELECT, L_SELECT_PACKED,
 
   L_H_APPEND = 200, L_H_APPLY, L_H_MAP, L_H_FILTER, L_H_CONCAT,
   L_H_CONCATMAP, L_H_FOLDR, L_H_ENUMFROM, L_H_ENUMFROMTO,
@@ -776,6 +777,8 @@ UHS_STATIC_FUN(listAll, L_LIST_ALL, 2, "listAll");
 UHS_STATIC_FUN(packedAny, L_PACKED_ANY, 2, "packedAny");
 UHS_STATIC_FUN(packedAll, L_PACKED_ALL, 2, "packedAll");
 UHS_STATIC_FUN(foldFilter, L_FOLD_FILTER, 4, "foldFilter");
+UHS_STATIC_FUN(foldSelect, L_FOLD_SELECT, 5, "foldSelect");
+UHS_STATIC_FUN(selectPacked, L_SELECT_PACKED, 5, "selectPacked");
 UHS_STATIC_FUN(foldMap, L_FOLD_MAP, 4, "foldMap");
 UHS_STATIC_FUN(foldPacked, L_FOLD_PACKED, 4, "foldPacked");
 UHS_STATIC_FUN(filterPacked, L_FILTER_PACKED, 4, "filterPacked");
@@ -2375,22 +2378,26 @@ static int uhs_next_input(UhsRT *rt, UhsPacked *input, W *cursor, W *item) {
    A failed filter does not run the step. Neither case enters the next
    input until the current update has finished. */
 static W uhs_fold_input(UhsRT *rt, W *argv, int label) {
-  W s[] = {argv[0],argv[1],argv[2],argv[3],0};
-  UhsFrame frame = {rt->frames,s,5};
+  /* Normalize the three calling conventions before a callback can
+     overwrite argv. The mapper, cursor, item and predicate are separate
+     roots: even a rejected item's predicate may collect. */
+  int combined = label == L_FOLD_SELECT || label == L_SELECT_PACKED;
+  int filter = label == L_FOLD_FILTER || label == L_FILTER_PACKED;
+  W s[] = {argv[0],argv[1],filter ? 0 : argv[2],argv[combined ? 4 : 3],0,
+           filter ? argv[2] : combined ? argv[3] : 0};
+  UhsFrame frame = {rt->frames,s,6};
   const UhsFoldStep *step = NULL;
   int op = 0;
-  int filter = label == L_FOLD_FILTER || label == L_FILTER_PACKED;
   int map = !filter && s[2] != (W)uhs_fun_id;
   UhsPacked input = {0};
   uint64_t acc = 0;
   int first = 1;
   rt->frames = &frame;
-  if (argv == rt->ar) rt->ar[3] = 0;
-  if (label == L_FOLD_PACKED || label == L_FILTER_PACKED) input = uhs_packed_input(rt,&s[3]);
+  if (argv == rt->ar) rt->ar[combined ? 4 : 3] = 0;
+  if (label == L_FOLD_PACKED || label == L_FILTER_PACKED || label == L_SELECT_PACKED)
+    input = uhs_packed_input(rt,&s[3]);
   while (uhs_next_input(rt,&input,&s[3],&s[4])) {
-    if (filter) {
-      if (!uhs_expect_bool(rt,uhs_apply(rt,s[2],s[4]))) continue;
-    }
+    if (s[5] && !uhs_expect_bool(rt,uhs_apply(rt,s[5],s[4]))) continue;
     if (first) {
       /* Only the first accepted item demands the step. Machine arithmetic
          demands the accumulator first. Overloaded operations do not have
@@ -3820,6 +3827,7 @@ static W uhs_runtime_invoke(UhsRT *rt, int label, W node, int argc, W *argv) {
       else uhs_die("null: expected list");
       break;
     case L_FOLD_FILTER: case L_FOLD_MAP: case L_FOLD_PACKED: case L_FILTER_PACKED:
+    case L_FOLD_SELECT: case L_SELECT_PACKED:
       result = uhs_fold_input(rt,argv,label); break;
     case L_SUM_PACKED: case L_PRODUCT_PACKED: case L_COUNT_PACKED:
       result = uhs_reduce_packed(rt,label,&a,&b); break;

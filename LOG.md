@@ -65,13 +65,13 @@ the embedded runtime sources for development.
 
 ### Verified on x86-64 Windows, MinGW GCC 16.1.0
 
-The previous-seed bootstrap and `./build verify` reproduced the 4,414,317-byte
+The previous-seed bootstrap and `./build verify` reproduced the 4,419,288-byte
 C seed. It passed `gcc -std=c99 -pedantic-errors -fsyntax-only bootstrap/uhs.c`.
 All 79 frontend/renamer/type/Core unit tests and both direct runtime and ABI
 tests passed. The C-built compiler passed 13 diagnostics, 82 optimized
 programs and 81 unoptimized programs under GC stress. Only `Fusion` is
 skipped without optimization: its largest range contains 2^64 elements.
-GHC 9.8.4 agreed with this seed on 195 parity cases under the matrix
+GHC 9.8.4 agreed with this seed on 196 parity cases under the matrix
 above and on the four Hackage probes under GC stress. The suite caught
 incorrect prefix-minus binding, broken left sections, lossy Double output,
 escaping and empty-list/tuple rendering errors, invalid entry types, invalid
@@ -92,7 +92,27 @@ literal `float2Double (double2Float 1.1)` GHC 9.8.4 printed `1.1` at -O2
 and `1.100000023841858` at -O0; UHS retained the single-precision rounding
 in both modes. The runtime-input version agrees across the tested builds.
 
-### Direct mapped and filtered Int reductions
+### Filter before mapping in a single fold
+
+The graph can feed `map f (filter p xs)` directly into the strict fold
+loop on lists, bytes and Unicode text. The loop roots both callbacks, the
+cursor and the current item independently. Rejection skips the mapper and
+the step. A step that ignores a mapped item still gets a delayed argument.
+`SelectedMaps` and the direct test exercise that distinction and collections
+inside callbacks. Rebuild the split runtime for the five-argument entries.
+
+`AcceptedValues` at `z` allocated 12,830,536 vs 5,471,496 bytes, copied
+6,031,080 vs 2,275,896 bytes and collected eight vs three times. Twelve
+rotating runs including startup gave medians of 91.88/70.99/43.68 ms
+(`2481c7b`/new split `-Os`, GHC `-O2`). `WeightedTotals`, `ByteWindows`,
+`ReadingTotals` and `Streams` had unchanged allocation. All agreed at `!`,
+`T` and `z`. Self-emission on identical sources allocated 3,207,251,736 vs
+3,207,255,120 bytes. Three alternating release runs per build gave medians
+of 28.589 vs 24.702 s and 244.4 MiB peak for both. The executable grew by
+4,608 bytes. The GHC build reproduced the seed. Unmodified Koka 3.2.2
+passed native, Node and diagnostic checks.
+
+### Direct mapped and filtered Int reductions (`2481c7b`)
 
 For `foldr (+)` and `foldr (*)` over a direct map or filter, the graph can
 reuse the strict input loop with an identity accumulator. The original

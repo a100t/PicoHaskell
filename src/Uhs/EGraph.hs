@@ -231,6 +231,9 @@ optimizeModule prelude (TypeInfo env) ds core@(CoreModule binds cons) = do
     packedFold step seed xs = [call4 "\0foldPacked" step seed f x | (f,x) <- mapped xs]
     -- Only an unshared application spine is consumed here. A variable
     -- names the original list, which may have other readers.
+    foldInputs step seed (App (App (Var "map") f) (App (App (Var "filter") p) xs)) =
+      let scan op = App (call4 op step seed f p)
+      in [scan "\0selectPacked" x | x <- unpacked xs] ++ [scan "\0foldSelect" xs]
     foldInputs step seed source = packedFold step seed source ++ case source of
       App (App (Var "filter") p) xs -> [call4 "\0foldFilter" step seed p xs]
       App (App (Var "map") f) xs -> [call4 "\0foldMap" step seed f xs]
