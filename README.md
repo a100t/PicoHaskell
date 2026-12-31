@@ -1,34 +1,91 @@
-# UHS
+> **AI disclosure:** Much of this project was written with AI assistance,
+> including AI-generated code. PicoHask is experimental and can miscompile
+> programs. Review the generated C and check results independently before
+> relying on them.
 
-UHS is a self-hosting Haskell compiler that emits C99. The release artifact
-is **`bootstrap/uhs.c`**. It includes the compiler, runtime and library.
-Build from the repository root with a C99 toolchain:
+# PicoHask
+
+PicoHask compiles a subset of Haskell to C99. It's written in Haskell and
+can compile itself. The [bootstrap C file](bootstrap/picohask.c) contains
+the compiler, runtime and bundled library, so you can build PicoHask with
+just a C toolchain.
+
+## Build
+
+Run these commands from the repository root. The build driver expects a
+GCC-compatible command line and Windows or POSIX system APIs.
+
+**Unix:**
 
 ```sh
 cc -std=c99 build.c -o build
 ./build
-./build smoke
-./uhs test/e2e/Hello.hs -o hello
+./picohask --version
+```
+
+**Windows (PowerShell with MinGW GCC):**
+
+```powershell
+gcc -std=c99 build.c -o build.exe
+./build.exe
+./picohask.exe --version
+```
+
+The default build uses only [`build.c`](build.c) and `bootstrap/picohask.c`.
+The driver accepts `CC`, `CFLAGS`, `STACK_FLAGS` and `LDLIBS` overrides.
+You can also compile the bootstrap directly:
+
+```sh
+# Unix
+cc -std=c99 -Os bootstrap/picohask.c -lm -o picohask
+```
+
+```powershell
+# MinGW: reserve stack space for large programs, including the compiler.
+gcc -std=c99 -Os -s '-Wl,--stack,1073741824' bootstrap/picohask.c -o picohask.exe
+```
+
+## Compile a program
+
+Save this as `Hello.hs`:
+
+```haskell
+module Main where
+
+main :: IO ()
+main = putStrLn "Hello from PicoHask!"
+```
+
+```sh
+./picohask Hello.hs -o hello
 ./hello
 ```
 
-On Windows use `gcc -std=c99 build.c -o build.exe`, then `./build.exe`.
-The driver assumes GCC-style command lines and the host's Windows or POSIX
-APIs. `CC`, `CFLAGS`, `STACK_FLAGS` and `LDLIBS` override its defaults.
-To use only the distributed C file on Unix: `cc -std=c99 -Os uhs.c -lm -o uhs`.
-With MinGW use `gcc -std=c99 -Os -s -Wl,--stack,1073741824 uhs.c -o uhs.exe`.
+On Windows, run `./picohask.exe Hello.hs -o hello.exe` and `./hello.exe`.
+PicoHask uses `CC` to build executables (default: `cc` on Unix, `gcc` on
+Windows). To inspect the generated C, use `./picohask --emit-c Hello.hs -o hello.c`.
+The output includes the runtime. `--no-opt` skips optional optimizations,
+`-i DIR` adds a source directory, and `--help` lists all options.
 
-`--emit-c` stops before the C compiler. `--no-opt` skips the optional
-optimizations. For repeated builds run `./build runtime` once, then set
-`UHS_RTS_OBJECT` to the absolute path of `uhs-rt.o`. Rebuild that object
-after runtime changes. Standalone builds use `-Os`; the separate-object
-path uses `-O2` for the program.
+For repeated builds, run `./build runtime` and set `PICOHASK_RTS_OBJECT`
+to the absolute path of `picohask-rt.o`. PicoHask will link that object
+instead of recompiling the runtime. Rebuild it after runtime changes.
+Use `--emit-module` to write just the C that links against this object.
+
+## Compatibility
+
+The supported subset includes lazy evaluation, modules, algebraic data
+types, pattern matching and some type classes. Class inference, deriving,
+numeric conversions, `Read`, CPP and the C FFI have limitations. For
+example, `Word8` is represented as `Int`. Concurrency is cooperative and
+asynchronous exceptions are unsupported. Packages that depend on the full
+GHC libraries or Template Haskell may require changes.
 
 ## Read one program through the compiler
 
 Start in [`src/Main.hs`](src/Main.hs) at `compileFile`. Follow `main` from
-[`Hello.hs`](test/e2e/Hello.hs) through these calls. Paths below are relative
-to `src/Uhs/`.
+the example above through these calls. Compiler modules live in
+[`src/PicoHask/`](src/PicoHask/).
 
 | Call | What to look for |
 | --- | --- |
@@ -36,7 +93,7 @@ to `src/Uhs/`.
 | `loadUnit` → `linkUnit` | `Link.hs` loads imports before their users. `Fixity.hs` resolves operators, records and `do`. `Ren.hs` gives each binding a unique name. |
 | `inferUnit` → `specializeUses` | `Type.hs` checks mutually recursive bindings together. `Specialize.hs` replaces overloaded operations with concrete implementations or dictionary arguments. |
 | `finishProgram` → `desugarModule` | `Core.hs` turns equations and patterns into a smaller expression language. `closureConvertWith` makes each function's captured variables explicit. |
-| `emitModule` → `writeProgram` | `Emit.hs` keeps closures reachable from `main` and checks their C entries before the driver opens the output. `Main.hs` writes the runtime and entries in fragments. `rt/uhs.h` defines the entry layout. `rt/rt.c` evaluates lazy values and runs IO. |
+| `emitModule` → `writeProgram` | `Emit.hs` checks the reachable C entries before the driver opens the output. `Main.hs` writes the runtime and entries in fragments. [`rt/picohask.h`](rt/picohask.h) defines the entry layout. [`rt/rt.c`](rt/rt.c) evaluates lazy values and runs IO. |
 
 For a first read, follow `--no-opt`. In optimized mode `EGraph.hs` compares
 equivalent expressions within one lexical scope. For example, it can pass
@@ -74,9 +131,15 @@ Three rules explain much of the code:
 
 ## Change the compiler
 
-Edit `src/`, `lib/base/` or `rt/`. Register new library modules in the
-manifest in `build.c`. `./build sources` embeds runtime and library data in
-`bin/generated/Uhs/Runtime.hs`; `regen` and `verify` do that automatically.
+Edit [`src/`](src/), [`lib/base/`](lib/base/) or [`rt/`](rt/). Register
+new bundled library modules in the manifest in `build.c`. `./build sources`
+embeds the runtime and library in `bin/generated/PicoHask/Runtime.hs`.
+Both `regen` and `verify` generate this file automatically. The Unicode
+tables ship in `rt/unicode.h`; [`rt/gen-chars.hs`](rt/gen-chars.hs) is
+only needed to update them.
+
+For runtime development, `PICOHASK_HOME` can point to a checkout to read
+its `rt/` files instead of the embedded copies. Unset it for bootstrapping.
 
 ```sh
 ./build regen
@@ -84,13 +147,10 @@ manifest in `build.c`. `./build sources` embeds runtime and library data in
 ./build
 ```
 
-`regen` starts by compiling the previous C seed, then uses it to compile
-`src/Main.hs` and its imports. Each new generation compiles the same source.
-Publication requires consecutive matching C outputs (CRLF normalized), a
-standalone smoke test, optimized and reference execution tests with a tiny
-heap, and a diagnostic check. `verify` checks the existing seed without
-publishing. The last `./build` installs the verified version as `./uhs`.
-`./build check` runs the same regression checks on your installed compiler.
-
-See [LOG.md](LOG.md) for the regression suites, supported subset, and commands
-to build and run the upstream Koka 3.2.2 compiler.
+`regen` compiles the previous C seed, then uses that compiler to build
+`src/Main.hs` and its imports. Each generation compiles the same sources.
+The driver replaces `bootstrap/picohask.c` only after two consecutive C
+outputs match, allowing for CRLF line endings. `verify` checks that the
+current seed reproduces itself without replacing it. This checks build
+reproducibility; it doesn't establish correctness for other programs.
+The last `./build` builds the new `picohask` executable.

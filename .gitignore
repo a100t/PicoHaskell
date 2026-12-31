@@ -1,10 +1,8 @@
-# Local compilers, generated runtime module and test artifacts
+# Local compilers and generated output
 /bin/
-/test/bin/
-/test/differential/work/
-/test/differential/report.txt
-/.koka/
 /build
+/picohask
+/picohask-*
 /uhs
 /uhs-*
 *.exe
@@ -12,9 +10,21 @@
 *.hi
 *.dyn_hi
 *.dyn_o
+*.picohask.c
+*.picohask.pp
 *.uhs.c
 *.uhs.pp
 *.tmp
+
+# Local development files
+/test/
+/not-working/
+/stress_test*.hs
+/LOG.md
+/.koka/
+/bootstrap/*.py
+/bootstrap/koka-plain.h
+/bootstrap/mingw.h
 __pycache__/
 *.pyc
 .env

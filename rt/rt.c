@@ -1,7 +1,7 @@
-/* rt.c - UHS runtime: heap, Cheney copying GC, stack, primitives, IO.
-   C99, portable. See LOG.md for the ABI contract with generated code. */
+/* PicoHask runtime: heap, Cheney copying GC, stack, primitives and IO.
+   See picohask.h for the ABI contract with generated code. */
 #ifndef UHS_H
-#include "uhs.h"
+#include "picohask.h"
 #endif
 #include <stdio.h>
 #include <stdlib.h>
@@ -53,7 +53,7 @@ static uint64_t uhs_cells, uhs_words, uhs_limb_requests, uhs_limb_mallocs, uhs_r
 static size_t uhs_max_live;
 static uint64_t uhs_copied;
 static void uhs_stats(void) {
-  fprintf(stderr,"UHS cells=%llu bytes=%llu collections=%zu space_bytes=%zu limb_requests=%llu limb_mallocs=%llu max_live_bytes=%zu copied_bytes=%llu reservations=%llu\n",
+  fprintf(stderr,"PicoHask cells=%llu bytes=%llu collections=%zu space_bytes=%zu limb_requests=%llu limb_mallocs=%llu max_live_bytes=%zu copied_bytes=%llu reservations=%llu\n",
     (unsigned long long)uhs_cells,(unsigned long long)(uhs_words*sizeof(W)),
     uhs_gc_count,uhs_heapW*sizeof(W),(unsigned long long)uhs_limb_requests,
     (unsigned long long)uhs_limb_mallocs,uhs_max_live*sizeof(W),
@@ -183,7 +183,7 @@ W uhs_builtin_unit(void) { return UHS_UNIT; }
 
 void uhs_die(const char *msg) {
   fflush(stdout);
-  fprintf(stderr, "uhs: runtime error: %s\n", msg);
+  fprintf(stderr, "picohask: runtime error: %s\n", msg);
   exit(1);
 }
 
@@ -324,7 +324,7 @@ static void uhs_gc_(UhsRT *rt, size_t target_words) {
   for (UhsRoot *r = rt->roots; r; r = r->next) {
     W v = *r->slot;
     if (v && UHS_ISPTR(v) && uhs_in_heap((W *)v)) {
-      fprintf(stderr, "uhs: stale scoped root %p at %p\n", (void *)v, (void *)r->slot);
+      fprintf(stderr, "picohask: stale scoped root %p at %p\n", (void *)v, (void *)r->slot);
       abort();
     }
   }
@@ -1883,8 +1883,10 @@ static size_t uhs_view_len(W v) {
 }
 
 /* Both scan directions delimit a lead byte and up to three continuation
-   bytes. Use the same scalar checks for unpacking, validation and folds. */
-static uint32_t uhs_utf8_scalar(const unsigned char *s, size_t count) {
+   bytes. Only a private rendering buffer can contain a surrogate Char;
+   Text and external UTF-8 must always consist of Unicode scalars. */
+enum UhsEncoding { UHS_UTF8, UHS_RENDERED_CHARS };
+static uint32_t uhs_decode_char(const unsigned char *s, size_t count, enum UhsEncoding encoding) {
   unsigned first = s[0];
   uint32_t c;
   if (count == 1 && first < 0x80) return first;
@@ -1894,7 +1896,8 @@ static uint32_t uhs_utf8_scalar(const unsigned char *s, size_t count) {
   else { uhs_die("invalid UTF-8 sequence"); return 0; }
   for (size_t i = 1; i < count; ++i) c = (c << 6) | (s[i] & 63);
   if ((count == 3 && c < 0x800) || (count == 4 && c < 0x10000) ||
-      c > 0x10ffff || (c >= 0xd800 && c <= 0xdfff)) uhs_die("invalid UTF-8 scalar");
+      c > 0x10ffff || (encoding == UHS_UTF8 && c >= 0xd800 && c <= 0xdfff))
+    uhs_die("invalid UTF-8 scalar");
   return c;
 }
 
@@ -1919,7 +1922,7 @@ static W uhs_packed_next(UhsPacked *input) {
   if (input->bytes) return UHS_MKINT(*s);
   if (*s < 0x80) return UHS_MKCHAR(*s);
   while (input->p != input->end && input->p - s < 4 && (*input->p & 0xc0) == 0x80) ++input->p;
-  return UHS_MKCHAR(uhs_utf8_scalar(s,(size_t)(input->p - s)));
+  return UHS_MKCHAR(uhs_decode_char(s,(size_t)(input->p - s),UHS_UTF8));
 }
 
 /* Test identity once without forcing a possible function thunk. Only byte
@@ -2770,23 +2773,29 @@ static void uhs_buf_string(UhsRT *rt, UhsBuf *buf, W value) {
   uhs_b_string_bytes(rt,value,buf,0);
 }
 
-/* Decode a length-delimited sequence. Read backwards to build the list in
-   one pass. The byte storage is stable while its owner is in the root set. */
-static W uhs_utf8_decode(UhsRT *rt, const unsigned char *bytes, size_t end, size_t *length) {
-  W result = UHS_NIL;
+static uint32_t uhs_prev_char(const unsigned char *bytes, size_t *end, enum UhsEncoding encoding) {
+  size_t stop = *end, start = stop-1;
+  while (start && stop-start < 4 && (bytes[start] & 0xc0) == 0x80) --start;
+  *end = start;
+  return uhs_decode_char(bytes+start,stop-start,encoding);
+}
+
+/* Read backwards in bounded runs. The caller keeps the native storage
+   alive; uhs_prepend_chars roots the lazy suffix across each reservation. */
+static W uhs_prepend_utf8(UhsRT *rt, const unsigned char *bytes, size_t end, W tail,
+                          enum UhsEncoding encoding) {
+  uint32_t chars[256];
+  const size_t capacity = sizeof chars / sizeof *chars;
   while (end) {
-    size_t start = end - 1;
-    while (start && end - start < 4 && (bytes[start] & 0xc0) == 0x80) --start;
-    uint32_t c = uhs_utf8_scalar(bytes+start,end-start);
-    if (length) ++*length;
-    else result = uhs_mk_cons(rt,UHS_MKCHAR(c),result);
-    end = start;
+    size_t i = capacity;
+    while (i && end) chars[--i] = uhs_prev_char(bytes,&end,encoding);
+    tail = uhs_prepend_chars(rt,chars+i,capacity-i,tail);
   }
-  return result;
+  return tail;
 }
 
 static W uhs_utf8_list(UhsRT *rt, const unsigned char *bytes, size_t end) {
-  return uhs_utf8_decode(rt,bytes,end,NULL);
+  return uhs_prepend_utf8(rt,bytes,end,UHS_NIL,UHS_UTF8);
 }
 
 int uhs_callback_string(int handle, const char *utf8) {
@@ -2871,8 +2880,18 @@ static const char *uhs_skip_shape(const char *shape) {
   return shape;
 }
 
-static void uhs_render(UhsRT *rt, W value, UhsBuf *buf, const char *shape) {
+/* Most rendering emits ASCII, including escaped strings. Exception
+   messages are raw Haskell strings. Track their excess bytes so a width
+   query needs neither a decoding pass nor a character list. */
+static size_t uhs_render_message(UhsRT *rt, W message, UhsBuf *buf) {
+  size_t start = buf->size;
+  size_t chars = uhs_b_string_bytes(rt,message,buf,0);
+  return buf->size-start-chars;
+}
+
+static size_t uhs_render(UhsRT *rt, W value, UhsBuf *buf, const char *shape) {
   UhsRoot root;
+  size_t extra = 0;
   uhs_push_root(rt, &root, &value);
   value = uhs_eval(rt, value);
   if (uhs_is_big(value)) {
@@ -2896,11 +2915,11 @@ static void uhs_render(UhsRT *rt, W value, UhsBuf *buf, const char *shape) {
     uhs_show_double(buf,uhs_double_val(value),uhs_single(value));
   } else if (value && uhs_info_at((W *)value) == &uhs_info_typed) {
     value = uhs_eval(rt,((W *)value)[2]);
-    uhs_b_string_bytes(rt,((W *)value)[1],buf,0);
+    extra = uhs_render_message(rt,((W *)value)[1],buf);
   } else if (value && uhs_info_at((W *)value) == &uhs_info_exception) {
     int user = UHS_INTVAL(((W *)value)[1]) == IO_USER;
     if (user) uhs_buf_str(buf,"user error (");
-    uhs_b_string_bytes(rt,((W *)value)[2],buf,0);
+    extra = uhs_render_message(rt,((W *)value)[2],buf);
     if (user) uhs_buf_char(buf,')');
   } else if (uhs_is_text(value)) {
     value = uhs_text_list(rt,value);
@@ -2920,7 +2939,7 @@ static void uhs_render(UhsRT *rt, W value, UhsBuf *buf, const char *shape) {
     } else {
       uhs_buf_char(buf, '[');
       while (!empty) {
-        uhs_render(rt,((W *)value)[1],buf,shape && *shape == 'l' ? shape+1 : NULL);
+        extra += uhs_render(rt,((W *)value)[1],buf,shape && *shape == 'l' ? shape+1 : NULL);
         value = uhs_eval(rt, ((W *)value)[2]);
         empty = uhs_info_at((W *)value)->tag == 3;
         if (!empty) uhs_buf_char(buf, ',');
@@ -2935,7 +2954,7 @@ static void uhs_render(UhsRT *rt, W value, UhsBuf *buf, const char *shape) {
     uhs_buf_char(buf,'(');
     for (size_t i = 1; i <= size; ++i) {
       if (i > 1) uhs_buf_char(buf,',');
-      uhs_render(rt,((W *)value)[i],buf,field);
+      extra += uhs_render(rt,((W *)value)[i],buf,field);
       field = uhs_skip_shape(field);
     }
     uhs_buf_char(buf,')');
@@ -2943,6 +2962,7 @@ static void uhs_render(UhsRT *rt, W value, UhsBuf *buf, const char *shape) {
     uhs_die("show: unsupported value");
   }
   uhs_pop_root(rt, &root);
+  return extra;
 }
 
 /* A zero tail requests only the size. Otherwise the tail is a lazy list
@@ -2954,19 +2974,21 @@ static W uhs_show_as(UhsRT *rt, W value, const char *shape, W tail) {
   char digits[20], *end = digits + sizeof digits;
   UhsBuf buf;
   const char *text;
-  size_t len;
+  size_t len, extra = 0;
   int number = uhs_is_int_value(value);
   if (number) {
     text = uhs_decimal(end,uhs_int_value(value));
     len = (size_t)(end-text);
   } else {
     uhs_buf_begin(rt,&buf);
-    uhs_render(rt,value,&buf,shape);
+    extra = uhs_render(rt,value,&buf,shape);
     text = buf.data;
-    len = strlen(text);
+    len = buf.size;
   }
-  W result = tail ? uhs_prepend_units(rt,text,len,UHS_OCTETS,tail)
-                  : uhs_mk_int(rt,uhs_bits_to_i64(len));
+  W result;
+  if (!tail) result = uhs_mk_int(rt,uhs_bits_to_i64(len-extra));
+  else if (extra) result = uhs_prepend_utf8(rt,(const unsigned char *)text,len,tail,UHS_RENDERED_CHARS);
+  else result = uhs_prepend_units(rt,text,len,UHS_OCTETS,tail);
   uhs_pop_root(rt,&root);
   if (!number) uhs_buf_end(rt,&buf);
   return result;
@@ -3536,7 +3558,10 @@ static W uhs_runtime_invoke(UhsRT *rt, int label, W node, int argc, W *argv) {
       a = uhs_eval(rt,a);
       UhsBlock *block = uhs_text_data(a);
       size_t count = 0, len = uhs_view_len(a);
-      if (label == L_DECODE_UTF8) uhs_utf8_decode(rt,uhs_view_data(a),len,&count);
+      if (label == L_DECODE_UTF8) {
+        const unsigned char *bytes = uhs_view_data(a);
+        for (size_t end = len; end; ++count) (void)uhs_prev_char(bytes,&end,UHS_UTF8);
+      }
       result = uhs_alloc(rt,5);
       ((W *)result)[0] = (W)(label == L_DECODE_UTF8 ? &uhs_info_text : &uhs_info_bytes);
       ((W *)result)[1] = (W)block;
@@ -3978,7 +4003,7 @@ static W uhs_runtime_invoke(UhsRT *rt, int label, W node, int argc, W *argv) {
       UhsBuf buf;
       uhs_buf_string(rt,&buf,a);
       fflush(stdout);
-      fputs("uhs: runtime error: ", stderr);
+      fputs("picohask: runtime error: ", stderr);
       if (buf.size) fwrite(buf.data, 1, buf.size, stderr);
       fputc('\n', stderr);
       uhs_buf_end(rt,&buf);
@@ -4362,11 +4387,11 @@ static W uhs_schedule(UhsRT *rt, W action) {
           W ex = ((W *)t->slots[3])[1];
           fflush(stdout);
           if (uhs_info_at((W *)ex) == &uhs_info_typed) {
-            fputs("uhs: uncaught exception: ",stderr);
+            fputs("picohask: uncaught exception: ",stderr);
             W messages = uhs_eval(rt,((W *)ex)[2]);
             uhs_host_write(rt,stderr,((W *)messages)[2]);
           } else {
-            fputs("uhs: uncaught IO error: ",stderr);
+            fputs("picohask: uncaught IO error: ",stderr);
             uhs_host_write(rt,stderr,((W *)ex)[2]);
           }
           fputc('\n',stderr);
@@ -4388,10 +4413,8 @@ static W uhs_schedule(UhsRT *rt, W action) {
   return result;
 }
 
-/* abi_test predates direct eval/apply and has no generated dispatcher.  A
-   weak fallback keeps that translation unit linkable; real generated programs
-   provide the strong definition requested by the direct-C ABI.  Standalone
-   single-file output defines UHS_NO_INVOKE_FALLBACK to avoid a redefinition. */
+/* Provide a weak fallback for runtime clients without a generated dispatcher.
+   Generated programs supply their own definition of uhs_invoke. */
 #ifndef UHS_NO_INVOKE_FALLBACK
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((weak))

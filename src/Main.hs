@@ -1,24 +1,43 @@
--- UHS compiler driver.
+-- PicoHask compiler driver.
 
 module Main where
 
-import Uhs.Ast
-import Uhs.Core
-import Uhs.Diagnostic
-import Uhs.Emit
-import Uhs.EGraph
-import Uhs.Lex
-import Uhs.Link
-import Uhs.Parse
-import Uhs.Ren
-import Uhs.Runtime
-import Uhs.Type
-import Uhs.Host
+import PicoHask.Ast
+import PicoHask.Core
+import PicoHask.Diagnostic
+import PicoHask.Emit
+import PicoHask.EGraph
+import PicoHask.Lex
+import PicoHask.Link
+import PicoHask.Parse
+import PicoHask.Ren
+import PicoHask.Runtime
+import PicoHask.Type
+import PicoHask.Host
 
 main :: IO ()
 main = do
   args <- hostArgs
-  driver True [] [] [] 0 args
+  case args of
+    ["--help"] -> putStr usage
+    ["-h"] -> putStr usage
+    ["--version"] -> putStrLn "PicoHask (development build)"
+    _ -> driver True [] [] [] 0 args
+
+usage :: String
+usage = unlines
+  [ "PicoHask - compile Haskell to C99"
+  , "usage: picohask [OPTIONS] INPUT.hs -o OUTPUT"
+  , "  --emit-c             Write standalone C instead of an executable"
+  , "  --emit-module        Write C to link with picohask-rt.o"
+  , "  --link FILE          Link a C source or object (repeatable)"
+  , "  --no-opt             Skip optional optimizations"
+  , "  -i DIR               Add a module search directory"
+  , "  -XNoImplicitPrelude  Disable the implicit Prelude import"
+  , "  -XCPP, -XAutoCPP     Preprocess all modules or only those requesting CPP"
+  , "  -DNAME=value, -IDIR, -imacros FILE   Pass options to CPP"
+  , "  -h, --help           Show this help"
+  , "  --version            Show the compiler version" ]
 
 driver :: Bool -> [String] -> [String] -> [String] -> Int -> [String] -> IO ()
 driver optimize dirs cpp links mode args = case args of
@@ -36,7 +55,7 @@ driver optimize dirs cpp links mode args = case args of
     [input, "-o", output] | mode == 0 || null links -> do
       let root = reverse (dropWhile (\c -> c /= '/' && c /= '\\') (reverse input))
           options = Project (root:reverse (map directory dirs)) (reverse (filter (/= "-XNoImplicitPrelude") cpp))
-                    (output ++ ".uhs.pp") ("-XNoImplicitPrelude" `elem` cpp)
+                     (output ++ ".picohask.pp") ("-XNoImplicitPrelude" `elem` cpp)
       src <- readSource options input
       compiled <- compileFile options optimize input src
       case compiled of
@@ -44,7 +63,7 @@ driver optimize dirs cpp links mode args = case args of
         Right code -> if mode == 0 then compileExecutable (reverse links) input src output code
                       else writeProgram output (mode == 2) code
     _ -> do
-      putStrLn "usage: uhs [-iDIR ...] [-XCPP | -XAutoCPP] [-DNAME=value -IDIR -imacros FILE] [--no-opt] [--link FILE ... | --emit-c | --emit-module] INPUT.hs -o OUTPUT"
+      hostError usage
       hostExit
   where
     directory dir = if null dir || last dir `elem` "/\\" then dir else dir ++ "/"
@@ -86,8 +105,8 @@ type Program = (Bool,[String]) -- needs platform adapter, validated C fragments
 
 compileExecutable :: [String] -> String -> String -> String -> Program -> IO ()
 compileExecutable links input src output code = do
-      let cfile = output ++ ".uhs.c"
-      object <- hostEnv "UHS_RTS_OBJECT"
+      let cfile = output ++ ".picohask.c"
+      object <- hostEnv "PICOHASK_RTS_OBJECT"
       writeProgram cfile (not (null object)) code
       platform <- hostEnv "OS"
       let libs = if platform == "Windows_NT" then [] else ["-lm"]
@@ -98,10 +117,10 @@ compileExecutable links input src output code = do
 
 writeProgram :: String -> Bool -> Program -> IO ()
 writeProgram output split (enabled,code) = do
-  home <- hostEnv "UHS_HOME"
+  home <- hostEnv "PICOHASK_HOME"
   let source file embedded = if null home then return embedded else hostRead (home ++ "/rt/" ++ file)
       flag = if enabled then platformFlag else ""
-  header <- source "uhs.h" runtimeHeader
+  header <- source "picohask.h" runtimeHeader
   prefix <- if split then return [header,"\n"] else do
     tables <- source "unicode.h" runtimeUnicode
     runtime <- source "rt.c" runtimeImplementation
