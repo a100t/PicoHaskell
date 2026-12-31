@@ -235,6 +235,15 @@ optimizeModule prelude (TypeInfo env) ds core@(CoreModule binds cons) = do
       App (App (Var "filter") p) xs -> [call4 "\0foldFilter" step seed p xs]
       App (App (Var "map") f) xs -> [call4 "\0foldMap" step seed f xs]
       _ -> [call4 "\0foldMap" step seed (Var "id") source]
+    -- The right fold demands its seed only after the last item. Start
+    -- the strict input loop with the identity, never with that user seed.
+    -- Prefer the packed reducer when it can call an unboxed byte mapper.
+    reduction op xs = case mapped xs of
+      [] -> case xs of
+        App (App (Var p) _) _ | p == "map" || p == "filter" ->
+          foldInputs (Var op) (Lit (LInt (if op == "+" then 0 else 1))) xs
+        _ -> []
+      inputs -> [call (if op == "+" then "\0sumPacked" else "\0productPacked") f x | (f,x) <- inputs]
     -- The library forces the initial accumulator before the first update,
     -- whereas a user-written result-strict loop may discard it. Reuse the
     -- loop only if the seed is a value or the primitive forces it first.
@@ -493,10 +502,9 @@ optimizeModule prelude (TypeInfo env) ds core@(CoreModule binds cons) = do
     consumer (App (App (Var "foldr") (Var "+")) z)
           (App (App (Var "map") f) (App (App (Var "enumFromTo") a) b)) =
       [call "+" total z | total <- App (call "\0sumMapRange" f a) b : sums f a b]
-    -- Only the machine Int operations are associative here. As in foldr's
-    -- runtime loop, consume mapped items in order and demand the seed last.
+    -- Only the machine Int operations are associative here.
     consumer (App (App (Var "foldr") (Var op)) z) xs | op == "+" || op == "*" =
-      [call op (call (if op == "+" then "\0sumPacked" else "\0productPacked") f x) z | (f,x) <- mapped xs]
+      [call op total z | total <- reduction op xs]
     consumer (App (App (App (Var k) (Var "id")) step) z) xs
       | lookup k prelude == Just "foldl'", seedSafe step z =
       foldInputs step z xs

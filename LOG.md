@@ -65,13 +65,13 @@ the embedded runtime sources for development.
 
 ### Verified on x86-64 Windows, MinGW GCC 16.1.0
 
-The previous-seed bootstrap and `./build verify` reproduced the 4,412,867-byte
+The previous-seed bootstrap and `./build verify` reproduced the 4,414,317-byte
 C seed. It passed `gcc -std=c99 -pedantic-errors -fsyntax-only bootstrap/uhs.c`.
 All 79 frontend/renamer/type/Core unit tests and both direct runtime and ABI
 tests passed. The C-built compiler passed 13 diagnostics, 82 optimized
 programs and 81 unoptimized programs under GC stress. Only `Fusion` is
 skipped without optimization: its largest range contains 2^64 elements.
-GHC 9.8.4 agreed with this seed on 194 parity cases under the matrix
+GHC 9.8.4 agreed with this seed on 195 parity cases under the matrix
 above and on the four Hackage probes under GC stress. The suite caught
 incorrect prefix-minus binding, broken left sections, lossy Double output,
 escaping and empty-list/tuple rendering errors, invalid entry types, invalid
@@ -92,7 +92,27 @@ literal `float2Double (double2Float 1.1)` GHC 9.8.4 printed `1.1` at -O2
 and `1.100000023841858` at -O0; UHS retained the single-precision rounding
 in both modes. The runtime-input version agrees across the tested builds.
 
-### Share lists when the suffix or mapper is already known
+### Direct mapped and filtered Int reductions
+
+For `foldr (+)` and `foldr (*)` over a direct map or filter, the graph can
+reuse the strict input loop with an identity accumulator. The original
+seed is demanded after the scan. Packed reductions retain their specialized
+workers. `IntReductions` checks overflow, ignored inputs and numeric
+fallbacks. The extended `FoldOrder` golden also passed with the previous
+compiler in both modes, including competing exceptions.
+
+`WeightedTotals` at `z` allocated 20,057,400 vs 8,882,912 bytes, copied
+22,393,880 vs 8,704,272 bytes and collected 11 vs 7 times. Twelve rotating
+runs including startup gave medians of 227.48/173.36/94.43 ms (`fd6a2b2`/new
+split `-Os`, GHC `-O2`). `ByteWindows`, `ReadyNumbers`, `ReadingTotals` and
+`Streams` had unchanged allocation. All five agreed at `!`, `T` and `z`.
+Self-emission on identical sources produced 4,329,188 module bytes in both
+builds. Three alternating runs per release gave medians of 50.058 vs 48.799 s
+and 244.3 MiB peak for both. The executable grew 1,024 bytes to 4,105,216.
+The GHC-built compiler reproduced the seed. Unmodified Koka 3.2.2 passed
+native, Node and diagnostic checks.
+
+### Share lists when the suffix or mapper is already known (`fd6a2b2`)
 
 After inspecting the first input cell, append can reuse the input when
 the suffix is visibly empty. Map does the same for the primitive `id`.

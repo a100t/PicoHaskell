@@ -18,5 +18,11 @@ faults bad broken = do
   observe (L.foldl' (+) bad broken)
   observe (L.foldl' (+) bad (filter (>0) (throw (Fault 29):broken)))
   observe (L.foldl' (throw (Fault 31)) bad [1::Int])
+  -- Primitive right folds must inspect the entire spine and each accepted
+  -- item before the seed. A failing mapper precedes the next spine test.
+  observe (foldr (+) bad (map (+1) broken))
+  observe (foldr (*) bad (filter (const False) (7:broken)))
+  observe (foldr (*) bad (map (\x -> if x == 2 then throw (Fault 37) else x) (2:broken)))
+  observe (foldr (+) bad (filter (>0) (throw (Fault 43):broken)))
 
 main = faults (throw (Fault 17)) (throw (Fault 23))
