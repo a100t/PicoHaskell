@@ -51,7 +51,13 @@ the embedded runtime sources for development.
 - `python test/parity.py ./uhs.exe --matrix --ghc PATH_TO_GHC` runs the independent
   differential suite. It tests both UHS modes against GHC -O2. Accepted
   programs run with GCC -O0, -O2, and -O2 with a 128-word initial heap and
-  GC checks. Rejection tests require a diagnostic, not a crash. Error tests
+  GC checks. The GC variant also links `test/gc_runtime.c` to check native
+  buffers on normal return from the outermost IO action. It tracks runtime
+  `realloc`/`free` pairs independently of the exception cleanup chain,
+  allowing only the runtime's reusable arithmetic stack to remain. This
+  catches leaks in `FoldUnwind`, `BufferUnwind` and `ArgumentUnwind` even
+  when the exceptions are caught and printed output matches GHC.
+  Rejection tests require a diagnostic, not a crash. Error tests
   check exception markers; successful runs compare raw output and files in
   separate temporary directories. The default seed is 5589075. Reproduce a
   generated batch with `python test/parity.py ./uhs.exe Generated9100

@@ -196,7 +196,8 @@ def main():
         configs += [('debug',['-O0']),('release',['-O2'])]
     for tag,flags in configs:
         obj = OUT / (tag+'.o')
-        require(command([CC,'-std=c99',*flags,'-DUHS_NO_INVOKE_FALLBACK','-c','rt/rt.c','-o',obj]))
+        runtime = 'test/gc_runtime.c' if tag == 'gc' else 'rt/rt.c'
+        require(command([CC,'-std=c99',*flags,'-DUHS_NO_INVOKE_FALLBACK','-c',runtime,'-o',obj]))
         variants.append((tag,flags,obj))
     failures = []
     selected = args.cases or list(cases)
