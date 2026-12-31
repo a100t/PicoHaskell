@@ -2661,6 +2661,15 @@ static void uhs_buf_end(UhsRT *rt, UhsBuf *buf) {
   uhs_scratch_end(rt,&buf->storage);
 }
 
+/* Width queries run the same renderer, including its overflow checks, but
+   never need storage. Unlike a zero-initialized heap buffer, this sink has
+   room for every valid append and needs no unwind registration. */
+static void uhs_buf_measure(UhsBuf *buf) {
+  buf->data = NULL;
+  buf->size = 0;
+  buf->capacity = SIZE_MAX;
+}
+
 static void uhs_buf_need(UhsBuf *buf, size_t extra) {
   size_t needed;
   if (extra > SIZE_MAX - buf->size - 1) uhs_die("string too large");
@@ -2681,17 +2690,23 @@ static void uhs_buf_need(UhsBuf *buf, size_t extra) {
   }
 }
 
-static void uhs_buf_char(UhsBuf *buf, char c) {
-  uhs_buf_need(buf, 1);
-  buf->data[buf->size++] = c;
+static char *uhs_buf_extend(UhsBuf *buf, size_t n) {
+  size_t start = buf->size;
+  uhs_buf_need(buf,n);
+  buf->size += n;
+  if (!buf->data) return NULL;
   buf->data[buf->size] = 0;
+  return buf->data + start;
+}
+
+static void uhs_buf_char(UhsBuf *buf, char c) {
+  char *p = uhs_buf_extend(buf,1);
+  if (p) *p = c;
 }
 
 static void uhs_buf_data(UhsBuf *buf, const char *s, size_t n) {
-  uhs_buf_need(buf, n);
-  memcpy(buf->data + buf->size, s, n);
-  buf->size += n;
-  buf->data[buf->size] = 0;
+  char *p = uhs_buf_extend(buf,n);
+  if (p) memcpy(p,s,n);
 }
 
 static void uhs_buf_str(UhsBuf *buf, const char *s) {
@@ -2926,8 +2941,10 @@ static size_t uhs_render(UhsRT *rt, W value, UhsBuf *buf, const char *shape) {
     if (z.neg) uhs_buf_char(buf,'-');
     size_t start = buf->size;
     while (z.n) uhs_buf_char(buf,(char)('0'+uhs_mag_div_word(&z,10)));
-    for (size_t i = start, j = buf->size-1; i < j; ++i,--j) {
-      char tmp = buf->data[i]; buf->data[i] = buf->data[j]; buf->data[j] = tmp;
+    if (buf->data) {
+      for (size_t i = start, j = buf->size-1; i < j; ++i,--j) {
+        char tmp = buf->data[i]; buf->data[i] = buf->data[j]; buf->data[j] = tmp;
+      }
     }
     uhs_z_free(z);
   } else if (uhs_is_int_value(value)) {
@@ -3006,7 +3023,8 @@ static W uhs_show_as(UhsRT *rt, W value, const char *shape, W tail) {
     text = uhs_decimal(end,uhs_int_value(value));
     len = (size_t)(end-text);
   } else {
-    uhs_buf_begin(rt,&buf);
+    if (tail) uhs_buf_begin(rt,&buf);
+    else uhs_buf_measure(&buf);
     extra = uhs_render(rt,value,&buf,shape);
     text = buf.data;
     len = buf.size;
@@ -3016,7 +3034,7 @@ static W uhs_show_as(UhsRT *rt, W value, const char *shape, W tail) {
   else if (extra) result = uhs_prepend_utf8(rt,(const unsigned char *)text,len,tail,UHS_RENDERED_CHARS);
   else result = uhs_prepend_units(rt,text,len,UHS_OCTETS,tail);
   uhs_pop_root(rt,&root);
-  if (!number) uhs_buf_end(rt,&buf);
+  if (!number && tail) uhs_buf_end(rt,&buf);
   return result;
 }
 
