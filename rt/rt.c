@@ -1908,21 +1908,30 @@ typedef struct {
   int bytes;
 } UhsPacked;
 
-static UhsPacked uhs_packed_input(UhsRT *rt, W *owner) {
-  *owner = uhs_eval(rt,*owner);
-  const unsigned char *p = uhs_view_data(*owner);
-  UhsPacked input = {p,p + uhs_view_len(*owner),uhs_info_at((W *)*owner) == &uhs_info_bytes};
+static UhsPacked uhs_packed_view(W value) {
+  const unsigned char *p = uhs_view_data(value);
+  UhsPacked input = {p,p + uhs_view_len(value),uhs_info_at((W *)value) == &uhs_info_bytes};
   return input;
 }
 
-static W uhs_packed_next(UhsPacked *input) {
-  const unsigned char *s = input->p;
-  if (s == input->end) return 0;
-  ++input->p;
-  if (input->bytes) return UHS_MKINT(*s);
-  if (*s < 0x80) return UHS_MKCHAR(*s);
+static UhsPacked uhs_packed_input(UhsRT *rt, W *owner) {
+  *owner = uhs_eval(rt,*owner);
+  return uhs_packed_view(*owner);
+}
+
+/* Read one element of a nonempty view. ByteString elements are octets,
+   even when the view points into another value's UTF-8 storage. */
+static uint32_t uhs_packed_code(UhsPacked *input) {
+  const unsigned char *s = input->p++;
+  if (input->bytes || *s < 0x80) return *s;
   while (input->p != input->end && input->p - s < 4 && (*input->p & 0xc0) == 0x80) ++input->p;
-  return UHS_MKCHAR(uhs_decode_char(s,(size_t)(input->p - s),UHS_UTF8));
+  return uhs_decode_char(s,(size_t)(input->p - s),UHS_UTF8);
+}
+
+static W uhs_packed_next(UhsPacked *input) {
+  if (input->p == input->end) return 0;
+  uint32_t c = uhs_packed_code(input);
+  return input->bytes ? UHS_MKINT(c) : UHS_MKCHAR(c);
 }
 
 /* Test identity once without forcing a possible function thunk. Only byte
@@ -2733,6 +2742,26 @@ static void uhs_buf_escaped_char(UhsBuf *buf, uint32_t c, int string_context) {
   }
 }
 
+/* Prevent a following digit from extending a decimal escape or an H
+   from turning a shift-out escape into start-of-heading. */
+static void uhs_buf_string_char(UhsBuf *buf, uint32_t previous, uint32_t c) {
+  if ((previous > 127 && c >= '0' && c <= '9') || (previous == 14 && c == 'H'))
+    uhs_buf_str(buf,"\\&");
+  uhs_buf_escaped_char(buf,c,1);
+}
+
+static void uhs_buf_packed(UhsBuf *buf, W value) {
+  UhsPacked input = uhs_packed_view(value);
+  uint32_t previous = 0;
+  uhs_buf_char(buf,'"');
+  while (input.p != input.end) {
+    uint32_t c = uhs_packed_code(&input);
+    uhs_buf_string_char(buf,previous,c);
+    previous = c;
+  }
+  uhs_buf_char(buf,'"');
+}
+
 enum { UHS_ESCAPED = 1, UHS_PACK_TEXT };
 static size_t uhs_b_string_bytes(UhsRT *rt, W value, UhsBuf *buf, int mode) {
   UhsRoot root;
@@ -2755,9 +2784,7 @@ static size_t uhs_b_string_bytes(UhsRT *rt, W value, UhsBuf *buf, int mode) {
          those values, so its cached count always describes valid UTF-8. */
       if (mode == UHS_PACK_TEXT && c >= 0xd800 && c <= 0xdfff) c = 0xfffd;
       if (escaped) {
-        if ((previous > 127 && c >= '0' && c <= '9') || (previous == 14 && c == 'H'))
-          uhs_buf_str(buf,"\\&");
-        uhs_buf_escaped_char(buf, c, 1);
+        uhs_buf_string_char(buf,previous,c);
         previous = c;
       } else uhs_buf_utf8(buf, c);
       value = ((W *)value)[2];
@@ -2922,8 +2949,7 @@ static size_t uhs_render(UhsRT *rt, W value, UhsBuf *buf, const char *shape) {
     extra = uhs_render_message(rt,((W *)value)[2],buf);
     if (user) uhs_buf_char(buf,')');
   } else if (uhs_is_text(value)) {
-    value = uhs_text_list(rt,value);
-    uhs_b_string_bytes(rt,value,buf,UHS_ESCAPED);
+    uhs_buf_packed(buf,value);
   } else if (value != 0 && (uhs_info_at((W *)value))->tag == 4) {
     uhs_buf_str(buf, "False");
   } else if (value != 0 && (uhs_info_at((W *)value))->tag == 5) {
