@@ -65,13 +65,13 @@ the embedded runtime sources for development.
 
 ### Verified on x86-64 Windows, MinGW GCC 16.1.0
 
-The previous-seed bootstrap and `./build verify` reproduced the 4,421,670-byte
+The previous-seed bootstrap and `./build verify` reproduced the 4,423,139-byte
 C seed. It passed `gcc -std=c99 -pedantic-errors -fsyntax-only bootstrap/uhs.c`.
 All 79 frontend/renamer/type/Core unit tests and both direct runtime and ABI
 tests passed. The C-built compiler passed 13 diagnostics, 82 optimized
 programs and 81 unoptimized programs under GC stress. Only `Fusion` is
 skipped without optimization: its largest range contains 2^64 elements.
-GHC 9.8.4 agreed with this seed on 198 parity cases under the matrix
+GHC 9.8.4 agreed with this seed on 199 parity cases under the matrix
 above and on the four Hackage probes under GC stress. The suite caught
 incorrect prefix-minus binding, broken left sections, lossy Double output,
 escaping and empty-list/tuple rendering errors, invalid entry types, invalid
@@ -92,7 +92,29 @@ literal `float2Double (double2Float 1.1)` GHC 9.8.4 printed `1.1` at -O2
 and `1.100000023841858` at -O0; UHS retained the single-precision rounding
 in both modes. The runtime-input version agrees across the tested builds.
 
-### Scoped buffers for rendering and packing
+### Release process arguments and paths on exceptions
+
+Process arguments and environment entries now share a scoped byte buffer.
+The adapter builds the native pointer table only after evaluating both
+inputs. It retains empty arguments and distinguishes an explicit empty
+environment from inheritance. Directory paths and system commands use the
+same scoped storage. `Processes` checks both local and larger tables and
+forces the buffer to grow while appending environment entries. Rebuild the
+split runtime to pick up the changes.
+
+With `realloc` and `free` tracked separately in a 128-word GC-debug runtime,
+the 40 caught exceptions in `ArgumentUnwind` left 550 string buffers and
+40 vectors (43,648 bytes total) outstanding on `04281a8` and none after the
+fix. Both retained the 512-byte arithmetic stack. Calls to `realloc` fell
+from 632 to 94. `RenderRows`, `TokenWidths` and `LinePieces` agreed with
+GHC at `!`, `T` and `z` and had unchanged managed allocation at `z`.
+The release compilers emitted the same 4,335,755-byte module on identical
+sources. Three alternating runs per release gave medians of 28.437 vs
+26.457 s and 244.8 vs 244.9 MiB peak. The executable grew 512 bytes.
+The GHC build reproduced the seed. Unmodified Koka 3.2.2 passed native,
+Node and diagnostic checks.
+
+### Scoped buffers for rendering and packing (`04281a8`)
 
 Runtime string conversions start with 64 local bytes including the NUL.
 Growth transfers the contents to storage owned by the current exception

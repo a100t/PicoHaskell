@@ -15,37 +15,35 @@
 extern char **environ;
 #endif
 
-static void uhs_free_vector(char **v) {
-  if (!v) return;
-  for (size_t i = 0; v[i]; ++i) free(v[i]);
-  free(v);
-}
-
-static char **uhs_string_vector(UhsRT *rt, W xs) {
+/* Arguments and environment entries share one unwind-owned byte buffer.
+   Keep offsets, not native pointers, until the last possible resize. */
+static int uhs_collect_strings(UhsRT *rt, W xs, UhsBuf *buf, size_t *count) {
   UhsRoot root;
-  size_t used = 0, cap = 8;
-  char **v = calloc(cap,sizeof *v);
-  if (!v) uhs_die("out of memory (process arguments)");
+  int valid = 1;
   uhs_push_root(rt,&root,&xs);
   for (;;) {
-    xs = uhs_eval(rt,xs);
-    if (uhs_info_at((W *)xs)->tag == 3) break;
-    if (used + 1 == cap) {
-      if (cap > SIZE_MAX / 2 / sizeof *v) uhs_die("too many process arguments");
-      cap *= 2;
-      v = realloc(v,cap * sizeof *v);
-      if (!v) uhs_die("out of memory (process arguments)");
-    }
-    UhsBuf item = {0};
-    uhs_buf_str(&item,"");
-    uhs_b_string_bytes(rt,((W *)xs)[1],&item,0);
-    v[used++] = item.data;
-    v[used] = NULL;
-    if (item.size != strlen(item.data)) { uhs_free_vector(v); v = NULL; break; }
+    int tag = uhs_match_tag(rt,&xs);
+    if (tag == 3) break;
+    if (tag != 2) uhs_die("expected list of process arguments");
+    size_t start = buf->size;
+    uhs_b_string_bytes(rt,((W *)xs)[1],buf,0);
+    if (memchr(buf->data+start,0,buf->size-start)) { valid = 0; break; }
+    uhs_buf_char(buf,0);
+    ++*count;
     xs = ((W *)xs)[2];
   }
   uhs_pop_root(rt,&root);
-  return v;
+  return valid;
+}
+
+/* Count entries rather than stopping at an empty argument. */
+static char *uhs_string_vector(char **v, char *p, size_t count) {
+  for (size_t i = 0; i < count; ++i) {
+    v[i] = p;
+    p += strlen(p)+1;
+  }
+  v[count] = NULL;
+  return p;
 }
 
 static void uhs_close_child_pipes(UhsChild *child) {
@@ -524,18 +522,18 @@ static W uhs_directory_io(UhsRT *rt, int op, W *a, W *b) {
     return uhs_file_time(rt,now);
   }
   int64_t arg = op == L_SET_MTIME_NS || op == L_MAKE_DIR ? uhs_expect_int(rt,*b) : 0;
-  UhsBuf buf = {0};
-  uhs_b_string_bytes(rt,*a,&buf,0);
+  UhsBuf buf;
+  uhs_buf_string(rt,&buf,*a);
   if (!buf.size || strlen(buf.data) != buf.size) {
-    free(buf.data);
+    uhs_buf_end(rt,&buf);
     return op == L_EXISTS_FILE || op == L_EXISTS_DIR ? UHS_FALSE : uhs_file_failure(rt,EINVAL);
   }
   if (op == L_COPY_FILE) {
-    UhsBuf dest = {0};
-    uhs_b_string_bytes(rt,*b,&dest,0);
+    UhsBuf dest;
+    uhs_buf_string(rt,&dest,*b);
     int err = !dest.size || strlen(dest.data) != dest.size ? EINVAL : uhs_copy_metadata(buf.data,dest.data);
-    free(dest.data);
-    free(buf.data);
+    uhs_buf_end(rt,&dest);
+    uhs_buf_end(rt,&buf);
     return err ? uhs_file_failure(rt,err) : UHS_UNIT;
   }
 #ifdef _WIN32
@@ -545,7 +543,7 @@ static W uhs_directory_io(UhsRT *rt, int op, W *a, W *b) {
 #else
   W result = uhs_unix_file(rt,op,buf.data,arg);
 #endif
-  free(buf.data);
+  uhs_buf_end(rt,&buf);
   return result;
 }
 
@@ -554,11 +552,11 @@ static W uhs_platform_io(UhsRT *rt, int op, W *a, W *b, W *c) {
   if (op == L_EXEC_PATH) return uhs_executable_path(rt);
   if (op == L_ENVIRONMENT) return uhs_environment(rt);
   if (op == L_SYSTEM) {
-    UhsBuf buf = {0};
-    uhs_b_string_bytes(rt,*a,&buf,0);
-    if (!buf.size || strlen(buf.data) != buf.size) { free(buf.data); return uhs_file_failure(rt,EINVAL); }
+    UhsBuf buf;
+    uhs_buf_string(rt,&buf,*a);
+    if (!buf.size || strlen(buf.data) != buf.size) { uhs_buf_end(rt,&buf); return uhs_file_failure(rt,EINVAL); }
     int code = system(buf.data), err = errno;
-    free(buf.data);
+    uhs_buf_end(rt,&buf);
     if (code == -1) return uhs_file_failure(rt,err);
 #ifndef _WIN32
     code = uhs_exit_status(code);
@@ -567,15 +565,32 @@ static W uhs_platform_io(UhsRT *rt, int op, W *a, W *b, W *c) {
   }
   if (op == L_SPAWN) {
     int mask = (int)uhs_expect_int(rt,*c);
-    char **argv = uhs_string_vector(rt,*a);
+    UhsBuf buf;
+    uhs_buf_begin(rt,&buf);
+    size_t count = 0;
+    int valid = uhs_collect_strings(rt,*a,&buf,&count);
+    size_t argc = count;
     *b = uhs_eval(rt,*b);
     int replace = uhs_info_at((W *)*b)->tag != 3;
-    char **env = replace ? uhs_string_vector(rt,((W *)*b)[1]) : NULL;
+    if (replace && !uhs_collect_strings(rt,((W *)*b)[1],&buf,&count)) valid = 0;
+    if (!valid || !argc || !buf.data[0]) {
+      uhs_buf_end(rt,&buf);
+      return uhs_file_failure(rt,EINVAL);
+    }
+    /* No Haskell evaluation between building the pointer table and
+       releasing it. An explicit empty environment still needs a vector. */
+    char *local[16];
+    if (count > SIZE_MAX/sizeof(char *) - 2) uhs_die("too many process arguments");
+    char **argv = count+2 <= sizeof local/sizeof *local ? local : malloc((count+2)*sizeof *argv);
+    if (!argv) uhs_die("out of memory (process arguments)");
+    char *next = uhs_string_vector(argv,buf.data,argc);
+    char **env = replace ? argv+argc+1 : NULL;
+    if (env) uhs_string_vector(env,next,count-argc);
     UhsChild *child = calloc(1,sizeof *child);
     if (!child) uhs_die("out of memory (child process)");
-    int err = (!argv || !argv[0] || !*argv[0] || (replace && !env)) ? EINVAL : uhs_spawn(child,argv,env,mask);
-    uhs_free_vector(argv);
-    uhs_free_vector(env);
+    int err = uhs_spawn(child,argv,env,mask);
+    if (argv != local) free(argv);
+    uhs_buf_end(rt,&buf);
     if (err) { uhs_close_child_pipes(child); free(child); return uhs_file_failure(rt,err); }
     W *node = (W *)uhs_alloc(rt,2);
     child->next = uhs_children;
