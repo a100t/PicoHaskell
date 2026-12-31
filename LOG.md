@@ -65,13 +65,13 @@ the embedded runtime sources for development.
 
 ### Verified on x86-64 Windows, MinGW GCC 16.1.0
 
-The previous-seed bootstrap and `./build verify` reproduced the 4,419,827-byte
+The previous-seed bootstrap and `./build verify` reproduced the 4,421,670-byte
 C seed. It passed `gcc -std=c99 -pedantic-errors -fsyntax-only bootstrap/uhs.c`.
 All 79 frontend/renamer/type/Core unit tests and both direct runtime and ABI
 tests passed. The C-built compiler passed 13 diagnostics, 82 optimized
 programs and 81 unoptimized programs under GC stress. Only `Fusion` is
 skipped without optimization: its largest range contains 2^64 elements.
-GHC 9.8.4 agreed with this seed on 197 parity cases under the matrix
+GHC 9.8.4 agreed with this seed on 198 parity cases under the matrix
 above and on the four Hackage probes under GC stress. The suite caught
 incorrect prefix-minus binding, broken left sections, lossy Double output,
 escaping and empty-list/tuple rendering errors, invalid entry types, invalid
@@ -92,7 +92,29 @@ literal `float2Double (double2Float 1.1)` GHC 9.8.4 printed `1.1` at -O2
 and `1.100000023841858` at -O0; UHS retained the single-precision rounding
 in both modes. The runtime-input version agrees across the tested builds.
 
-### Release strict right-fold buffers on exceptions
+### Scoped buffers for rendering and packing
+
+Runtime string conversions start with 64 local bytes including the NUL.
+Growth transfers the contents to storage owned by the current exception
+boundary. Recursive renderers write through the same buffer pointer so
+even a failure in a nested field frees the latest allocation. Rebuild the
+split runtime to pick up the change.
+
+In a separate 128-word GC-debug runtime tracking `realloc` and `free`,
+`BufferUnwind` left 80 buffers (37,120 bytes) outstanding on `2aea15d` and
+none after the fix. Peak tracked storage fell from 38,336 to 1,024 bytes.
+`RenderRows` at `z` made 81,533 vs 1,013 calls to `realloc`. Both retained
+the same 512-byte arithmetic stack and allocated 31,201,056 managed bytes.
+Twelve rotating runs including startup gave medians of 122.51/116.87/68.45
+ms (old/new split `-Os`, GHC `-O2`), 152.16/151.55/40.98 for `StatusText`,
+48.25/45.84/49.41 for `PageLines` and 37.68/37.95/31.26 for `TokenWidths`.
+All agreed at `!`, `T` and `z`. Both releases emitted the same 4,335,014-byte
+module from identical final compiler sources. Three alternating runs per
+release gave medians of 25.645 vs 25.013 s and 244.9 vs 244.8 MiB peak.
+The executable grew 512 bytes. The GHC build reproduced the seed and
+unmodified Koka 3.2.2 passed native, Node and diagnostic checks.
+
+### Release strict right-fold buffers on exceptions (`2aea15d`)
 
 The right fold roots its advancing input directly. A reducer proved to
 demand the tail first can store 32 pending heads locally. Larger vectors

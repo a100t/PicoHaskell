@@ -1120,7 +1120,7 @@ static void uhs_scratch_begin(UhsRT *rt, UhsScratch *s) {
 
 static void uhs_scratch_end(UhsRT *rt, UhsScratch *s) {
   if (rt->trap) rt->trap->scratch = s->prev;
-  free(s->data);
+  if (s->data) free(s->data);
 }
 
 static void uhs_failed_update(W target, W failure) {
@@ -2629,7 +2629,25 @@ typedef struct UhsBuf {
   char *data;
   size_t size;
   size_t capacity;
+  UhsScratch storage;
+  char local[64];
 } UhsBuf;
+
+/* Buffers that span lazy evaluation need an unwind owner. Pass them by
+   address: the local bytes and the link on the trap have stable addresses.
+   A zero-initialized buffer without begin remains heap-only for native
+   adapters that transfer ownership of the resulting string. */
+static void uhs_buf_begin(UhsRT *rt, UhsBuf *buf) {
+  uhs_scratch_begin(rt,&buf->storage);
+  buf->data = buf->local;
+  buf->size = 0;
+  buf->capacity = sizeof buf->local;
+  buf->data[0] = 0;
+}
+
+static void uhs_buf_end(UhsRT *rt, UhsBuf *buf) {
+  uhs_scratch_end(rt,&buf->storage);
+}
 
 static void uhs_buf_need(UhsBuf *buf, size_t extra) {
   size_t needed;
@@ -2642,9 +2660,11 @@ static void uhs_buf_need(UhsBuf *buf, size_t extra) {
       if (capacity > (size_t)-1 / 2) uhs_die("string too large");
       capacity *= 2;
     }
-    data = (char *)realloc(buf->data, capacity);
+    int local = buf->data == buf->local;
+    data = (char *)realloc(buf->storage.data, capacity);
     if (!data) uhs_die("out of memory (string)");
-    buf->data = data;
+    if (local) memcpy(data,buf->local,buf->size+1);
+    buf->storage.data = buf->data = data;
     buf->capacity = capacity;
   }
 }
@@ -2743,6 +2763,11 @@ static size_t uhs_b_string_bytes(UhsRT *rt, W value, UhsBuf *buf, int mode) {
   if (escaped) uhs_buf_char(buf, '"');
   uhs_pop_root(rt, &root);
   return count;
+}
+
+static void uhs_buf_string(UhsRT *rt, UhsBuf *buf, W value) {
+  uhs_buf_begin(rt,buf);
+  uhs_b_string_bytes(rt,value,buf,0);
 }
 
 /* Decode a length-delimited sequence. Read backwards to build the list in
@@ -2846,80 +2871,78 @@ static const char *uhs_skip_shape(const char *shape) {
   return shape;
 }
 
-static void uhs_render(UhsRT *rt, W value, UhsBuf *out, const char *shape) {
+static void uhs_render(UhsRT *rt, W value, UhsBuf *buf, const char *shape) {
   UhsRoot root;
-  UhsBuf buf = *out;
   uhs_push_root(rt, &root, &value);
   value = uhs_eval(rt, value);
   if (uhs_is_big(value)) {
     UhsZ z = uhs_z_value(value);
-    if (z.neg) uhs_buf_char(&buf,'-');
-    size_t start = buf.size;
-    while (z.n) uhs_buf_char(&buf,(char)('0'+uhs_mag_div_word(&z,10)));
-    for (size_t i = start, j = buf.size-1; i < j; ++i,--j) {
-      char tmp = buf.data[i]; buf.data[i] = buf.data[j]; buf.data[j] = tmp;
+    if (z.neg) uhs_buf_char(buf,'-');
+    size_t start = buf->size;
+    while (z.n) uhs_buf_char(buf,(char)('0'+uhs_mag_div_word(&z,10)));
+    for (size_t i = start, j = buf->size-1; i < j; ++i,--j) {
+      char tmp = buf->data[i]; buf->data[i] = buf->data[j]; buf->data[j] = tmp;
     }
     uhs_z_free(z);
   } else if (uhs_is_int_value(value)) {
     char digits[20], *end = digits + sizeof digits;
     char *p = uhs_decimal(end,uhs_int_value(value));
-    uhs_buf_data(&buf,p,(size_t)(end-p));
+    uhs_buf_data(buf,p,(size_t)(end-p));
   } else if (UHS_ISIMM(value)) {
-    uhs_buf_char(&buf, '\'');
-    uhs_buf_escaped_char(&buf, UHS_CHARVAL(value), 0);
-    uhs_buf_char(&buf, '\'');
+    uhs_buf_char(buf, '\'');
+    uhs_buf_escaped_char(buf, UHS_CHARVAL(value), 0);
+    uhs_buf_char(buf, '\'');
   } else if (value != 0 && uhs_info_at((W *)value)->tag == TAG_DOUBLE) {
-    uhs_show_double(&buf,uhs_double_val(value),uhs_single(value));
+    uhs_show_double(buf,uhs_double_val(value),uhs_single(value));
   } else if (value && uhs_info_at((W *)value) == &uhs_info_typed) {
     value = uhs_eval(rt,((W *)value)[2]);
-    uhs_b_string_bytes(rt,((W *)value)[1],&buf,0);
+    uhs_b_string_bytes(rt,((W *)value)[1],buf,0);
   } else if (value && uhs_info_at((W *)value) == &uhs_info_exception) {
     int user = UHS_INTVAL(((W *)value)[1]) == IO_USER;
-    if (user) uhs_buf_str(&buf,"user error (");
-    uhs_b_string_bytes(rt,((W *)value)[2],&buf,0);
-    if (user) uhs_buf_char(&buf,')');
+    if (user) uhs_buf_str(buf,"user error (");
+    uhs_b_string_bytes(rt,((W *)value)[2],buf,0);
+    if (user) uhs_buf_char(buf,')');
   } else if (uhs_is_text(value)) {
     value = uhs_text_list(rt,value);
-    uhs_b_string_bytes(rt,value,&buf,UHS_ESCAPED);
+    uhs_b_string_bytes(rt,value,buf,UHS_ESCAPED);
   } else if (value != 0 && (uhs_info_at((W *)value))->tag == 4) {
-    uhs_buf_str(&buf, "False");
+    uhs_buf_str(buf, "False");
   } else if (value != 0 && (uhs_info_at((W *)value))->tag == 5) {
-    uhs_buf_str(&buf, "True");
+    uhs_buf_str(buf, "True");
   } else if (value != 0 && (uhs_info_at((W *)value))->tag == 6) {
-    uhs_buf_str(&buf, "()");
+    uhs_buf_str(buf, "()");
   } else if (value != 0 && ((uhs_info_at((W *)value))->tag == 2 ||
                             (uhs_info_at((W *)value))->tag == 3)) {
     int empty = uhs_info_at((W *)value)->tag == 3;
     if ((shape && *shape == 's') || (!empty && (!shape || *shape != 'l') &&
         uhs_is_char_value(uhs_eval(rt, ((W *)value)[1])))) {
-      uhs_b_string_bytes(rt,value,&buf,UHS_ESCAPED);
+      uhs_b_string_bytes(rt,value,buf,UHS_ESCAPED);
     } else {
-      uhs_buf_char(&buf, '[');
+      uhs_buf_char(buf, '[');
       while (!empty) {
-        uhs_render(rt,((W *)value)[1],&buf,shape && *shape == 'l' ? shape+1 : NULL);
+        uhs_render(rt,((W *)value)[1],buf,shape && *shape == 'l' ? shape+1 : NULL);
         value = uhs_eval(rt, ((W *)value)[2]);
         empty = uhs_info_at((W *)value)->tag == 3;
-        if (!empty) uhs_buf_char(&buf, ',');
+        if (!empty) uhs_buf_char(buf, ',');
       }
-      uhs_buf_char(&buf, ']');
+      uhs_buf_char(buf, ']');
     }
   } else if (value && uhs_info_at((W *)value)->tag <= UHS_MAX_CON_TAG &&
              uhs_info_at((W *)value)->name[0] == '(') {
     size_t size = uhs_info_at((W *)value)->size;
     const char *field = shape;
     if (!uhs_tuple_shape(&field)) field = NULL;
-    uhs_buf_char(&buf,'(');
+    uhs_buf_char(buf,'(');
     for (size_t i = 1; i <= size; ++i) {
-      if (i > 1) uhs_buf_char(&buf,',');
-      uhs_render(rt,((W *)value)[i],&buf,field);
+      if (i > 1) uhs_buf_char(buf,',');
+      uhs_render(rt,((W *)value)[i],buf,field);
       field = uhs_skip_shape(field);
     }
-    uhs_buf_char(&buf,')');
+    uhs_buf_char(buf,')');
   } else {
     uhs_die("show: unsupported value");
   }
   uhs_pop_root(rt, &root);
-  *out = buf;
 }
 
 /* A zero tail requests only the size. Otherwise the tail is a lazy list
@@ -2929,21 +2952,23 @@ static W uhs_show_as(UhsRT *rt, W value, const char *shape, W tail) {
   uhs_push_root(rt,&root,&tail);
   value = uhs_eval(rt,value);
   char digits[20], *end = digits + sizeof digits;
-  UhsBuf buf = {0,0,0};
+  UhsBuf buf;
   const char *text;
   size_t len;
-  if (uhs_is_int_value(value)) {
+  int number = uhs_is_int_value(value);
+  if (number) {
     text = uhs_decimal(end,uhs_int_value(value));
     len = (size_t)(end-text);
   } else {
+    uhs_buf_begin(rt,&buf);
     uhs_render(rt,value,&buf,shape);
-    text = buf.data ? buf.data : "";
+    text = buf.data;
     len = strlen(text);
   }
   W result = tail ? uhs_prepend_units(rt,text,len,UHS_OCTETS,tail)
                   : uhs_mk_int(rt,uhs_bits_to_i64(len));
   uhs_pop_root(rt,&root);
-  if (buf.data) free(buf.data);
+  if (!number) uhs_buf_end(rt,&buf);
   return result;
 }
 
@@ -3013,7 +3038,8 @@ static W uhs_host_read(UhsRT *rt, const char *path) {
 
 static int uhs_write_text(UhsRT *rt, UhsStream *stream, W text) {
   UhsRoot root;
-  UhsBuf buf = {0,0,0};
+  UhsBuf buf;
+  uhs_buf_begin(rt,&buf);
   int err = 0;
   uhs_push_root(rt, &root, &text);
   for (;;) {
@@ -3037,7 +3063,7 @@ static int uhs_write_text(UhsRT *rt, UhsStream *stream, W text) {
     }
     if (done) break;
   }
-  free(buf.data);
+  uhs_buf_end(rt,&buf);
   uhs_pop_root(rt, &root);
   return err;
 }
@@ -3062,17 +3088,17 @@ static W uhs_adopt_stream(UhsRT *rt, FILE *file, int64_t mode, int binary) {
 
 static W uhs_open_stream(UhsRT *rt, W path, int64_t mode, int binary) {
   static const char *const modes[] = {"r","w","a","r+","rb","wb","ab","r+b"};
-  UhsBuf name = {0,0,0};
+  UhsBuf name;
   if (mode < 0 || mode > 3) return uhs_io_failure(rt,IO_OTHER,"invalid open mode");
-  uhs_b_string_bytes(rt,path,&name,0);
+  uhs_buf_string(rt,&name,path);
   if (!name.size || strlen(name.data) != name.size) {
-    free(name.data);
+    uhs_buf_end(rt,&name);
     return uhs_io_failure(rt,IO_OTHER,"invalid file name");
   }
   FILE *file = fopen(name.data,modes[mode + (binary ? 4 : 0)]);
   if (!file && mode == 3 && errno == ENOENT) file = fopen(name.data,binary ? "w+b" : "w+");
   int err = errno;
-  free(name.data);
+  uhs_buf_end(rt,&name);
   if (!file) return uhs_file_failure(rt,err);
   return uhs_adopt_stream(rt,file,mode,binary);
 }
@@ -3244,10 +3270,10 @@ static W uhs_native_io(UhsRT *rt, int op, W *a, W *b, W *c) {
     return UHS_UNIT;
   }
   if (op == L_NEW_CSTRING) {
-    UhsBuf text = {0,0,0};
-    uhs_b_string_bytes(rt,*a,&text,0);
-    W value = uhs_copy_cstring(rt,text.data ? text.data : "");
-    free(text.data);
+    UhsBuf text;
+    uhs_buf_string(rt,&text,*a);
+    W value = uhs_copy_cstring(rt,text.data);
+    uhs_buf_end(rt,&text);
     return value;
   }
   if (op == L_PEEK_CSTRING) {
@@ -3256,24 +3282,23 @@ static W uhs_native_io(UhsRT *rt, int op, W *a, W *b, W *c) {
     return uhs_utf8_list(rt,(const unsigned char *)text,strlen(text));
   }
   if (op == L_BREAD) {
-    UhsBuf buf = {0};
-    uhs_b_string_bytes(rt,*a,&buf,0);
-    if (!buf.size || strlen(buf.data) != buf.size) { free(buf.data); return uhs_file_failure(rt,EINVAL); }
+    UhsBuf buf;
+    uhs_buf_string(rt,&buf,*a);
+    if (!buf.size || strlen(buf.data) != buf.size) { uhs_buf_end(rt,&buf); return uhs_file_failure(rt,EINVAL); }
     FILE *file = fopen(buf.data,"rb");
     int err = errno;
-    free(buf.data);
-    if (!file) return uhs_file_failure(rt,err);
-    buf = (UhsBuf){0};
+    if (!file) { uhs_buf_end(rt,&buf); return uhs_file_failure(rt,err); }
+    buf.size = 0;
     while (!feof(file) && !ferror(file)) {
       uhs_buf_need(&buf,16384);
       buf.size += fread(buf.data+buf.size,1,16384,file);
     }
     err = ferror(file) ? (errno ? errno : EIO) : 0;
     if (fclose(file) && !err) err = errno;
-    if (err) { free(buf.data); return uhs_file_failure(rt,err); }
+    if (err) { uhs_buf_end(rt,&buf); return uhs_file_failure(rt,err); }
     W bytes = uhs_new_packed(rt,buf.size,buf.size,1);
     if (buf.size) memcpy(uhs_text_data(bytes)->data,buf.data,buf.size);
-    free(buf.data);
+    uhs_buf_end(rt,&buf);
     return bytes;
   }
   if (op == L_FULL_CELL) {
@@ -3319,18 +3344,18 @@ static W uhs_native_io(UhsRT *rt, int op, W *a, W *b, W *c) {
   if (op == L_MALLOC || op == L_MALLOC0)
     return uhs_buffer(rt,uhs_expect_int(rt,*a),op == L_MALLOC0);
   if (op == L_READ_INT || op == L_PRINTF) {
-    UhsBuf buf = {0,0,0};
-    uhs_b_string_bytes(rt,*a,&buf,0);
+    UhsBuf buf;
+    uhs_buf_string(rt,&buf,*a);
     if (!buf.size || strlen(buf.data) != buf.size) uhs_die("invalid numeric text");
     if (op == L_READ_INT) {
       char *end;
       errno = 0;
       long long n = strtoll(buf.data,&end,10);
       if (errno || *end || end == buf.data) {
-        free(buf.data);
+        uhs_buf_end(rt,&buf);
         return uhs_io_failure(rt,IO_USER,"readIO: expected Int");
       }
-      free(buf.data);
+      uhs_buf_end(rt,&buf);
       return uhs_mk_int(rt,(int64_t)n);
     }
     double value = uhs_expect_double(rt,*b);
@@ -3350,7 +3375,7 @@ static W uhs_native_io(UhsRT *rt, int op, W *a, W *b, W *c) {
       if (buf.data[i] != 'f' || consumed++) uhs_die("printf: expected one floating point conversion");
       printf("%.*f",precision,value);
     }
-    free(buf.data);
+    uhs_buf_end(rt,&buf);
     return UHS_UNIT;
   }
   if (op >= L_CLOSE && op <= L_PUT_BUF) {
@@ -3527,7 +3552,8 @@ static W uhs_runtime_invoke(UhsRT *rt, int label, W node, int argc, W *argv) {
     }
     case L_TEMPTY: case L_BEMPTY: result = uhs_new_packed(rt,0,0,label == L_BEMPTY); break;
     case L_TPACK: case L_TCONCAT: case L_BPACK: case L_BCONCAT: {
-      UhsBuf buf = {0,0,0};
+      UhsBuf buf;
+      uhs_buf_begin(rt,&buf);
       size_t count = 0;
       if (label == L_TPACK) {
         count = uhs_b_string_bytes(rt,a,&buf,UHS_PACK_TEXT);
@@ -3550,7 +3576,7 @@ static W uhs_runtime_invoke(UhsRT *rt, int label, W node, int argc, W *argv) {
       }
       result = uhs_new_packed(rt,buf.size,count,label == L_BPACK || label == L_BCONCAT);
       if (buf.size) memcpy(uhs_text_data(result)->data,buf.data,buf.size);
-      free(buf.data);
+      uhs_buf_end(rt,&buf);
       break;
     }
     case L_TAPPEND: case L_BAPPEND: {
@@ -3617,10 +3643,10 @@ static W uhs_runtime_invoke(UhsRT *rt, int label, W node, int argc, W *argv) {
       else result = uhs_bool(UHS_INTVAL(((W *)a)[1]) == IO_USER + label - L_IS_USER);
       break;
     case L_SHOW_AS: {
-      UhsBuf shape = {0,0,0};
-      uhs_b_string_bytes(rt,a,&shape,0);
+      UhsBuf shape;
+      uhs_buf_string(rt,&shape,a);
       result = uhs_show_as(rt,b,shape.data,UHS_NIL);
-      free(shape.data);
+      uhs_buf_end(rt,&shape);
       break;
     }
     case L_SHOWS: result = uhs_show_as(rt,a,NULL,b); break;
@@ -3645,13 +3671,13 @@ static W uhs_runtime_invoke(UhsRT *rt, int label, W node, int argc, W *argv) {
       break;
     }
     case L_READ_D: case L_READ_F: {
-      UhsBuf buf = {0};
-      uhs_b_string_bytes(rt,a,&buf,0);
+      UhsBuf buf;
+      uhs_buf_string(rt,&buf,a);
       if (!buf.size) uhs_die("empty decimal literal");
       char *end;
       double d = label == L_READ_F ? (double)strtof(buf.data,&end) : strtod(buf.data,&end);
       if (end != buf.data+buf.size) uhs_die("invalid decimal literal");
-      free(buf.data);
+      uhs_buf_end(rt,&buf);
       result = label == L_READ_F ? uhs_mk_float(rt,(float)d) : uhs_mk_double(rt,d);
       break;
     }
@@ -3949,13 +3975,13 @@ static W uhs_runtime_invoke(UhsRT *rt, int label, W node, int argc, W *argv) {
     case L_SHOW: result = uhs_b_show(rt, a); break;
     case L_SHOWN_LENGTH: result = uhs_show_as(rt,a,NULL,0); break;
     case L_ERROR: {
-      UhsBuf buf = { 0, 0, 0 };
-      (void)uhs_b_string_bytes(rt, a, &buf, 0);
+      UhsBuf buf;
+      uhs_buf_string(rt,&buf,a);
       fflush(stdout);
       fputs("uhs: runtime error: ", stderr);
       if (buf.size) fwrite(buf.data, 1, buf.size, stderr);
       fputc('\n', stderr);
-      free(buf.data);
+      uhs_buf_end(rt,&buf);
       exit(1);
     }
     case L_UNDEFINED: uhs_die("undefined"); break;
@@ -4049,8 +4075,8 @@ static W uhs_runtime_invoke(UhsRT *rt, int label, W node, int argc, W *argv) {
     case L_IO_EXISTS:
     case L_IO_WRITE:
     case L_IO_COMMAND: {
-      UhsBuf buf = {0,0,0};
-      uhs_b_string_bytes(rt, ((W *)node)[1], &buf, 0);
+      UhsBuf buf;
+      uhs_buf_string(rt,&buf,((W *)node)[1]);
       if (!buf.size || strlen(buf.data) != buf.size) uhs_die("invalid host argument");
       if (label == L_IO_ENV) {
         const char *s = getenv(buf.data);
@@ -4067,7 +4093,7 @@ static W uhs_runtime_invoke(UhsRT *rt, int label, W node, int argc, W *argv) {
         if (fclose(file)) uhs_die("output close failed");
         result = UHS_UNIT;
       }
-      free(buf.data);
+      uhs_buf_end(rt,&buf);
       break;
     }
     case L_GETCHAR: {
