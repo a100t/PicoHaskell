@@ -400,6 +400,10 @@ optimizeModule prelude (TypeInfo env) ds core@(CoreModule binds cons) = do
           (cs,g2) = alternatives env fuel es g1
       in (c:cs,g2)
     fuse _ (App (Var "++") (App (Var "show") value)) rest = [call "shows" value rest]
+    -- Only the visible application is unshared. Pass the lazy suffix to
+    -- the renderer without looking through a binding for a rendered list.
+    fuse _ (App (Var "++") (App (App (Var "\0showAs") shape@(Lit (LString _))) value)) rest =
+      [App (call "\0showsAs" shape value) rest]
     fuse _ (App (Var "++") xs) rest = [e | Just e <- [prefix 8 xs rest]]
     -- A comparison with an exactly matching take bound must stop without
     -- testing the next list cell. An unequal bound keeps ordinary equality.
