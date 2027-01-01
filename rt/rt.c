@@ -3065,7 +3065,13 @@ static void uhs_output_string(UhsRT *rt, W value) {
   uhs_pop_root(rt, &root);
 }
 
-static W uhs_io_getline(UhsRT *rt) {
+static int64_t uhs_read_scalar(FILE *stream);
+static int64_t uhs_decode_scalar(FILE *stream);
+
+/* A handle read reports errors to its IO action. The compiler host and
+   getLine use the fatal scalar reader. Zero distinguishes an immediate
+   EOF on a line request from a successful empty line or empty file. */
+static W uhs_read_chars(UhsRT *rt, FILE *file, int binary, int line, int *err) {
   /* Link private batches in input order. Keep both ends rooted, never an
      interior pointer to the previous cell's tail across a reservation.
      No cell can be shared with the short-string cache before publication. */
@@ -3077,12 +3083,25 @@ static W uhs_io_getline(UhsRT *rt) {
   for (;;) {
     size_t n = 0;
     while (n < capacity) {
-      int64_t c = uhs_read_char();
-      if (c < 0 && !n && !ends[1]) uhs_die("getLine: end of file");
-      if (c < 0 || c == '\n') break;
+      int64_t c = binary ? fgetc(file) : (err ? uhs_decode_scalar(file) : uhs_read_scalar(file));
+      if (c < 0) {
+        if (err && (c < -1 || ferror(file))) {
+          *err = c == -2 ? EILSEQ : (errno ? errno : EIO);
+          rt->frames = frame.next;
+          return 0;
+        }
+        if (line && !n && !ends[1]) ends[0] = 0;
+        break;
+      }
+      if (line && c == '\n') break;
       chars[n++] = (uint32_t)c;
     }
     if (!n) break;
+    if (!ends[1] && n < capacity) {
+      /* Only a complete input may use the shared string cache. */
+      ends[0] = uhs_mk_chars(rt,chars,n);
+      break;
+    }
     W *base = uhs_list_cells(rt,n);
     uhs_fill_units(base,chars,0,n,UHS_SCALARS,UHS_NIL);
     if (ends[1]) ((W *)ends[1])[2] = (W)base;
@@ -3094,30 +3113,18 @@ static W uhs_io_getline(UhsRT *rt) {
   return ends[0];
 }
 
-/* Compiler host seam. Decode source as UTF-8 and drain generated C in
-   chunks, rather than converting the whole output to a second buffer. */
-static int64_t uhs_read_scalar(FILE *stream);
-static int64_t uhs_decode_scalar(FILE *stream);
+static W uhs_io_getline(UhsRT *rt) {
+  W line = uhs_read_chars(rt,stdin,0,1,NULL);
+  if (!line) uhs_die("getLine: end of file");
+  return line;
+}
 
+/* Compiler host seam. Read UTF-8 and drain generated C in bounded chunks. */
 static W uhs_host_read(UhsRT *rt, const char *path) {
   FILE *file = fopen(path, "rb");
-  W result = UHS_NIL;
-  uint32_t *chars = NULL;
-  size_t count = 0, cap = 0;
-  int64_t c;
   if (!file) uhs_die("cannot open input file");
-  while ((c = uhs_read_scalar(file)) >= 0) {
-    if (count == cap) {
-      if (cap >= SIZE_MAX / sizeof(*chars) / 2) uhs_die("input too large");
-      cap = cap ? cap * 2 : 4096;
-      chars = (uint32_t *)realloc(chars, cap * sizeof(*chars));
-      if (!chars) uhs_die("out of memory (file input)");
-    }
-    chars[count++] = (uint32_t)c;
-  }
+  W result = uhs_read_chars(rt,file,0,0,NULL);
   if (fclose(file)) uhs_die("input close failed");
-  result = uhs_mk_chars(rt, chars, count);
-  free(chars);
   return result;
 }
 
@@ -3230,37 +3237,19 @@ static W uhs_stream_input(UhsRT *rt, W handle, UhsStream *s, int op) {
     if (ungetc(c,s->file) == EOF) return uhs_file_failure(rt,errno);
     return UHS_FALSE;
   }
-  size_t n = 0, capacity = 0;
-  uint32_t *chars = NULL;
-  for (;;) {
+  if (op == L_HGET) {
     int64_t c = s->binary ? fgetc(s->file) : uhs_decode_scalar(s->file);
-    if (c < 0) {
-      if (c < -1 || ferror(s->file)) {
-        int err = c == -2 ? EILSEQ : errno;
-        free(chars);
-        return uhs_file_failure(rt,err);
-      }
-      if (!n && op != L_STRICT_CONTENTS) return uhs_io_failure(rt,IO_EOF,"end of file");
-      break;
-    }
-    if (op == L_HGET) return UHS_MKCHAR(c);
-    if (op == L_HGETLINE && c == '\n') break;
-    if (n == capacity) {
-      if (capacity >= SIZE_MAX / sizeof(*chars) / 2) uhs_die("input too large");
-      capacity = capacity ? 2 * capacity : 256;
-      chars = (uint32_t *)realloc(chars,capacity*sizeof(*chars));
-      if (!chars) uhs_die("out of memory (handle input)");
-    }
-    chars[n++] = (uint32_t)c;
+    if (c >= 0) return UHS_MKCHAR(c);
+    if (c < -1 || ferror(s->file)) return uhs_file_failure(rt,c == -2 ? EILSEQ : errno);
+    return uhs_io_failure(rt,IO_EOF,"end of file");
   }
-  /* Materialize the contents before leaving withFile's dynamic scope. */
-  if (op == L_STRICT_CONTENTS && uhs_close_stream(s)) {
-    int err = errno;
-    free(chars);
-    return uhs_file_failure(rt,err);
-  }
-  W result = uhs_mk_chars(rt,chars,n);
-  free(chars);
+  /* The caller roots the handle while the read allocates. Its native
+     stream remains stable until the strict read has finished. */
+  int err = 0;
+  W result = uhs_read_chars(rt,s->file,s->binary,op == L_HGETLINE,&err);
+  if (err) return uhs_file_failure(rt,err);
+  if (!result) return uhs_io_failure(rt,IO_EOF,"end of file");
+  if (op == L_STRICT_CONTENTS && uhs_close_stream(s)) return uhs_file_failure(rt,errno);
   return result;
 }
 
