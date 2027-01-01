@@ -555,21 +555,28 @@ static uint32_t uhs_unit_at(const void *src, size_t i, enum UhsUnits kind) {
   return kind == UHS_SCALARS ? ((const uint32_t *)src)[i] : ((const unsigned char *)src)[i];
 }
 
+/* Fill a single reservation without allocating. The caller can link the
+   last cell to another batch before returning the list to Haskell. */
+static void uhs_fill_units(W *base, const void *src, size_t start, size_t n, enum UhsUnits kind, W tail) {
+  while (n) {
+    W *p = base + 3*(--n);
+    uint32_t c = uhs_unit_at(src,start+n,kind);
+    p[0] = (W)&uhs_info_cons2;
+    p[1] = kind == UHS_BYTES ? UHS_MKINT(c) : UHS_MKCHAR(c);
+    p[2] = tail;
+    tail = (W)p;
+  }
+}
+
 static W uhs_prepend_units(UhsRT *rt, const void *src, size_t count, enum UhsUnits kind, W tail) {
   UhsRoot root;
   uhs_push_root(rt,&root,&tail);
   while (count) {
     size_t n = count > 256 ? 256 : count;
     W *base = uhs_list_cells(rt,n);
-    while (n) {
-      --count;
-      uint32_t c = uhs_unit_at(src,count,kind);
-      W *p = base + 3*(--n);
-      p[0] = (W)&uhs_info_cons2;
-      p[1] = kind == UHS_BYTES ? UHS_MKINT(c) : UHS_MKCHAR(c);
-      p[2] = tail;
-      tail = (W)p;
-    }
+    count -= n;
+    uhs_fill_units(base,src,count,n,kind,tail);
+    tail = (W)base;
   }
   uhs_pop_root(rt,&root);
   return tail;
@@ -3059,22 +3066,32 @@ static void uhs_output_string(UhsRT *rt, W value) {
 }
 
 static W uhs_io_getline(UhsRT *rt) {
-  W reversed = UHS_NIL;
-  UhsRoot root;
-  int64_t c;
-  int any = 0;
-  uhs_push_root(rt, &root, &reversed);
-  while ((c = uhs_read_char()) != '\n') {
-    if (c < 0) {
-      if (!any) uhs_die("getLine: end of file");
-      break;
+  /* Link private batches in input order. Keep both ends rooted, never an
+     interior pointer to the previous cell's tail across a reservation.
+     No cell can be shared with the short-string cache before publication. */
+  uint32_t chars[256];
+  const size_t capacity = sizeof chars / sizeof *chars;
+  W ends[2] = {UHS_NIL,0};
+  UhsFrame frame = {rt->frames,ends,2};
+  rt->frames = &frame;
+  for (;;) {
+    size_t n = 0;
+    while (n < capacity) {
+      int64_t c = uhs_read_char();
+      if (c < 0 && !n && !ends[1]) uhs_die("getLine: end of file");
+      if (c < 0 || c == '\n') break;
+      chars[n++] = (uint32_t)c;
     }
-    any = 1;
-    reversed = uhs_mk_cons(rt, UHS_MKCHAR(c), reversed);
+    if (!n) break;
+    W *base = uhs_list_cells(rt,n);
+    uhs_fill_units(base,chars,0,n,UHS_SCALARS,UHS_NIL);
+    if (ends[1]) ((W *)ends[1])[2] = (W)base;
+    else ends[0] = (W)base;
+    ends[1] = (W)(base + 3*(n-1));
+    if (n < capacity) break;
   }
-  reversed = uhs_b_reverse(rt, reversed);
-  uhs_pop_root(rt, &root);
-  return reversed;
+  rt->frames = frame.next;
+  return ends[0];
 }
 
 /* Compiler host seam. Decode source as UTF-8 and drain generated C in
