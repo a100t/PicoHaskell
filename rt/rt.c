@@ -665,7 +665,7 @@ enum {
   L_TPACK, L_TUNPACK, L_TLEN, L_TAPPEND, L_TCONCAT, L_TEMPTY,
   L_ENCODE_UTF8, L_BPACK, L_BUNPACK, L_BLEN, L_BAPPEND, L_BCONCAT, L_BEMPTY,
   L_PACK_EXCEPTION, L_CASE_EXCEPTION, L_DISPLAY_EXCEPTION,
-  L_DECODE_UTF8, L_BTAKE, L_BDROP, L_BINDEX, L_THROW_PURE,
+  L_DECODE_UTF8, L_BTAKE, L_BDROP, L_BINDEX, L_THROW_PURE, L_SHOWN_LENGTH_AS,
   L_READ_INT = 500, L_PRINTF, L_MALLOC, L_MALLOC0, L_PEEK_D, L_POKE_D,
   L_PEEK_B, L_POKE_B, L_GET_D, L_SET_D, L_GET_B, L_SET_B,
   L_NEW_REF, L_READ_REF, L_WRITE_REF, L_MOD_REF, L_STRICT_REF, L_SWAP_REF, L_ATOMIC_REF,
@@ -817,6 +817,7 @@ UHS_STATIC_FUN(isPermissionError,L_IS_PERMISSION,1,"isPermissionError");
 UHS_STATIC_FUN(isEOFError,L_IS_EOF,1,"isEOFError");
 UHS_STATIC_FUN(shows,L_SHOWS,2,"shows");
 UHS_STATIC_FUN(showAs,L_SHOW_AS,2,"showAs");
+UHS_STATIC_FUN(shownLengthAs,L_SHOWN_LENGTH_AS,2,"shownLengthAs");
 UHS_STATIC_FUN(toLower,L_TO_LOWER,1,"toLower");
 UHS_STATIC_FUN(toUpper,L_TO_UPPER,1,"toUpper");
 UHS_STATIC_FUN(isSpace,L_IS_SPACE,1,"isSpace");
@@ -3711,10 +3712,10 @@ static W uhs_runtime_invoke(UhsRT *rt, int label, W node, int argc, W *argv) {
       if (label == L_IO_MESSAGE) result = ((W *)a)[2];
       else result = uhs_bool(UHS_INTVAL(((W *)a)[1]) == IO_USER + label - L_IS_USER);
       break;
-    case L_SHOW_AS: {
+    case L_SHOW_AS: case L_SHOWN_LENGTH_AS: {
       UhsBuf shape;
       uhs_buf_string(rt,&shape,a);
-      result = uhs_show_as(rt,b,shape.data,UHS_NIL);
+      result = uhs_show_as(rt,b,shape.data,label == L_SHOW_AS ? UHS_NIL : 0);
       uhs_buf_end(rt,&shape);
       break;
     }

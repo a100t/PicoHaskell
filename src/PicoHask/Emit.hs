@@ -1227,6 +1227,7 @@ reductionBuiltins =
 fastBuiltins :: [(String, (String, Int))]
 fastBuiltins =
   [ ("\0showAs",("showAs",2)), ("\0shownLength",("shownLength",1))
+  , ("\0shownLengthAs",("shownLengthAs",2))
   , ("\0rangeLength", ("rangeLength",2)), ("\0sumRange", ("sumRange",2))
   , ("\0sumMapRange", ("sumMapRange",3))
   , ("\0countIf",("countIf",2)), ("\0flatCount",("flatCount",3))

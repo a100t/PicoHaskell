@@ -220,6 +220,12 @@ optimizeModule prelude (TypeInfo env) ds core@(CoreModule binds cons) = do
     measures = indexNames (native ++ [(n,k) | Bind n (Var f) <- binds,Just k <- [lookup f native]])
       where native = [("show",("\0shownLength",False)),("\0io:textUnpack",("\0io:textLength",True)),
                       ("\0io:bytesUnpack",("\0io:bytesLength",True))]
+    -- Keep the compiler's rendering descriptor: even an empty nested list
+    -- needs its type to distinguish a String from an ordinary list.
+    measure (App (App (Var "\0showAs") shape@(Lit (LString _))) x) =
+      Just (call "\0shownLengthAs" shape x)
+    measure (App (Var f) x) | Just (k,_) <- findName f measures = Just (App (Var k) x)
+    measure _ = Nothing
     -- Only bypass an unpack on the consumer's own spine. A shared list
     -- stays shared, even if its producer has a known size operation.
     unpacked (App (Var f) x) | Just (_,True) <- findName f measures = [x]
@@ -324,13 +330,12 @@ optimizeModule prelude (TypeInfo env) ds core@(CoreModule binds cons) = do
             share _ rhs = rhs
             -- Share the size thunk across length consumers. If the list also
             -- escapes, measure that same list rather than copying its producer.
-            widths = take 8 [(n,Measured ("\0width:" ++ n)) | Bind n (App (Var f) _) <- bs,
-                             Just _ <- [findName f measures]]
+            widths = take 8 [(n,Measured ("\0width:" ++ n)) | Bind n rhs <- bs,Just _ <- [measure rhs]]
             scope = widths ++ spans ++ facts ++ env
             defs = [Bind n (opt scope (share n rhs)) | Bind n rhs <- bounds ++ bs]
             result = opt scope body
             used = freeVarsExpr result ++ concatMap (\(Bind _ e) -> freeVarsExpr e) defs
-            size n (App (Var f) x) | Just (k,_) <- findName f measures,not (n `elem` used) = App (Var k) x
+            size n rhs | Just width <- measure rhs,not (n `elem` used) = width
             size n _ = App (Var "length") (Var n)
             sizes = [Bind w (size n rhs) | Bind n rhs <- defs,Just (Measured w) <- [lookup n widths]]
         in liveLet (if null widths then defs else defs ++ sizes) result
@@ -466,7 +471,7 @@ optimizeModule prelude (TypeInfo env) ds core@(CoreModule binds cons) = do
     consumer (App (Var f) n) (App (Var "reverse") xs)
       | lookup f prelude == Just "take" = [call "\0reverseTake" n xs]
     consumer (Var "head") (App (Var "reverse") xs) = [App (Var "\0reverseHead") xs]
-    consumer (Var "length") (App (Var f) x) = [App (Var k) x | Just (k,_) <- [findName f measures]]
+    consumer (Var "length") xs | Just width <- measure xs = [width]
     consumer (Var "length") (App (App (Var "map") _) xs) = [App (Var "length") xs]
     consumer (Var "length") (App (App (Var "filter") p) xs) = [call "\0countIf" p xs]
     consumer (Var "length") (App (App (Var "concatMap") f) xs) = [call "\0flatLength" f xs]
