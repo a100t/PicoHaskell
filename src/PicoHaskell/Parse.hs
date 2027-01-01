@@ -1229,7 +1229,17 @@ pLambda :: P HsExpr
 pLambda = do
   s <- pSym "\\"
   byCase <- pIsKw "case"
-  if byCase then do
+  byCases <- pIsKw "cases"
+  if byCases then do
+    _ <- advance
+    rows <- pBraces (pManyB atAltEnd pLambdaRow)
+    case rows of
+      [] -> pfail "empty multi-argument lambda-case"
+      HsMatch _ name ps _:_ ->
+        if all (\(HsMatch _ _ qs _) -> length ps == length qs) rows
+        then pure (HsLet s [HsFunBind s rows] (HsVar s [name]))
+        else pfail "lambda-case alternatives must have the same number of patterns"
+  else if byCase then do
     _ <- advance
     alts <- pBraces (pManyB atAltEnd pAlt)
     let arg = "\0lambdaCase"
@@ -1245,6 +1255,18 @@ pLambda = do
       pure (case t of
         TArrow _ -> False
         _ -> True)
+
+-- Reuse ordinary function equations so matching proceeds left-to-right
+-- and a failed guard falls through to the next row, without a tuple.
+pLambdaRow :: P HsMatch
+pLambdaRow = do
+  ps <- pSomeA more pAPat
+  rhs <- pRhsWith pArrow
+  pure (HsMatch (patSpan (head ps)) "\0lambdaCases" ps rhs)
+  where
+    more = do
+      t <- peek
+      pure (case t of { TArrow _ -> False; TVarSym _ "|" -> False; _ -> True })
 
 pLet :: P HsExpr
 pLet = do
@@ -1390,11 +1412,7 @@ pParenExpr = do
   s <- pPunc '('
   b <- pIsPunc ')'
   tuple <- pIsPunc ','
-  if tuple then do
-    commas <- pSomeA (pIsPunc ',') (pPunc ',')
-    _ <- pPunc ')'
-    let names = ["\0tuple" ++ show i | i <- [1..length commas + 1]]
-    pure (HsLambda s (map (PVar s) names) (HsTuple s [HsVar s [n] | n <- names]))
+  if tuple then pTupleTail s Nothing
   else if b
   then do
     _ <- pPunc ')'
@@ -1402,7 +1420,7 @@ pParenExpr = do
   else do
     -- section starting with operator: (op e) or (op)
     t <- peek
-    secR <- palts
+    secR <- if not (isExpressionOp t) then pure Nothing else palts
       [ do
         (sp, op) <- pExpOp
         _ <- pPunc ')'
@@ -1422,11 +1440,7 @@ pParenExpr = do
         e <- pExpr
         isC <- pIsPunc ','
         if isC
-        then do
-          _ <- pPunc ','
-          es <- pSomeC (pPunc ',') pExpr
-          _ <- pPunc ')'
-          pure (HsTuple s (e : es))
+        then pTupleTail s (Just e)
         else do
           t2 <- peek
           if isExpressionOp t2
@@ -1437,6 +1451,33 @@ pParenExpr = do
           else do
             _ <- pPunc ')'
             pure e
+
+-- A missing field binds one argument, in source order. Internal names
+-- cannot capture source identifiers, including in nested sections.
+pTupleTail :: Span -> Maybe HsExpr -> P HsExpr
+pTupleTail s first = case first of
+  Just e -> more [e] []
+  Nothing -> hole [] []
+  where
+    hole es ps =
+      let name = "\0tuple" ++ show (length ps)
+      in more (HsVar s [name]:es) (PVar s name:ps)
+    more es ps = do
+      t <- peek
+      case t of
+        TPunc _ ',' -> do
+          _ <- advance
+          next <- peek
+          case next of
+            TPunc _ ',' -> hole es ps
+            TPunc _ ')' -> hole es ps
+            _ -> do
+              e <- pExpr
+              more (e:es) ps
+        _ -> do
+          _ <- pPunc ')'
+          let body = HsTuple s (reverse es)
+          pure (if null ps then body else HsLambda s (reverse ps) body)
 
 pBracketExpr :: P HsExpr
 pBracketExpr = do
@@ -1455,9 +1496,11 @@ pBracketExpr = do
       es <- pSomeC (pPunc ',') pExpr
       t <- peek
       case t of
-        TDotDot _ -> do
-          _ <- pSym ".."
-          afterDD s (Just e1) (Just (last es))
+        TDotDot _ -> case es of
+          [step] -> do
+            _ <- pSym ".."
+            afterDD s (Just e1) (Just step)
+          _ -> pfail "too many expressions before '..'"
         _ -> do
           _ <- pPunc ']'
           pure (HsList s (e1 : es))

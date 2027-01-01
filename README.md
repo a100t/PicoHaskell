@@ -76,8 +76,13 @@ Use `--emit-module` to write just the C that links against this object.
 ## Compatibility
 
 The supported subset includes lazy evaluation, modules, algebraic data
-types, pattern matching and some type classes. Class inference, deriving,
-numeric conversions, `Read`, CPP and the C FFI have limitations. For
+types, pattern matching and some type classes. The parser also accepts
+tuple sections, `\case`, multi-argument `\cases`, Unicode identifiers and
+arrows, binary integers, numeric separators and hexadecimal floating-point
+literals. These syntax extensions are available without a language flag.
+
+Class inference, deriving, numeric conversions, `Read`, CPP and the C FFI
+have limitations. For
 example, `Word8` is represented as `Int`. Concurrency is cooperative and
 asynchronous exceptions are unsupported. Packages that depend on the full
 GHC libraries or Template Haskell may require changes.

@@ -5,6 +5,7 @@
 module PicoHaskell.Lex where
 
 import PicoHaskell.SrcLoc
+import qualified Data.Char as Char
 
 data Token
   = TId Span String          -- lowercase identifier
@@ -91,13 +92,13 @@ isIdChar c = isAlphaNum c || c == '_' || c == '\''
 
 isAlphaNum :: Char -> Bool
 isAlphaNum c = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
-           || (c >= '0' && c <= '9')
+           || (c >= '0' && c <= '9') || (c >= '\x80' && Char.isAlphaNum c)
 
 isLowerChar :: Char -> Bool
-isLowerChar c = c >= 'a' && c <= 'z'
+isLowerChar c = (c >= 'a' && c <= 'z') || (c >= '\x80' && Char.isAlpha c && not (Char.isUpper c))
 
 isUpperChar :: Char -> Bool
-isUpperChar c = c >= 'A' && c <= 'Z'
+isUpperChar c = (c >= 'A' && c <= 'Z') || (c >= '\x80' && Char.isUpper c)
 
 isDigitChar :: Char -> Bool
 isDigitChar c = c >= '0' && c <= '9'
@@ -137,7 +138,6 @@ lexRaw pos inp acc =
       else if isDigitChar c then lexNum pos1 c cs acc
       else if c == '"' then lexString pos1 cs acc
       else if c == '\'' then lexCharLit pos1 cs acc
-      else if c == '-' then lexMinus pos1 cs acc
       else if c == '{' then
         case cs of
           '-':_ -> lexNestedComment pos1 cs acc
@@ -146,10 +146,12 @@ lexRaw pos inp acc =
       else if c `elem` "()[]}`,;" then simple pos1 [c] (RKP c) cs acc
       else Left (show pos1 ++ ": unexpected character " ++ show c)
 
--- | Emit a token whose text is exactly s, continue lexing rest.
+-- Identifiers, numbers, punctuation and symbols cannot cross a line or
+-- contain tabs. Avoid building one intermediate position per character.
 simple :: Pos -> String -> RawKind -> String -> [RawTok] -> Either String [RawTok]
-simple pos s k rest acc =
-  lexRaw (advanceN pos s) rest (RawTok (Span pos (advanceN pos s)) k : acc)
+simple pos@(Pos line col) s k rest acc =
+  let end = Pos line (col + length s)
+  in lexRaw end rest (RawTok (Span pos end) k : acc)
 
 stepWs :: Pos -> String -> (Pos, String)
 stepWs pos inp = case inp of
@@ -157,14 +159,15 @@ stepWs pos inp = case inp of
   '\t':cs -> stepWs (tabPos pos) cs
   '\n':cs -> stepWs (nlPos pos) cs
   '\r':cs -> stepWs (advC pos '\r') cs
-  '-':'-':rest -> case skipLine (advC (advC pos '-') '-') rest of
+  '-':'-':rest | isLineComment rest -> case skipLine (advC (advC pos '-') '-') rest of
     (p2, r) -> stepWs p2 r
   _ -> (pos, inp)
 
--- | True if "--" starts a comment: char after is not a symbol char.
--- | Any '--' starts a line comment (there is no '--' operator in Haskell).
+-- A run of dashes followed by another symbol belongs to an operator.
 isLineComment :: String -> Bool
-isLineComment _ = True
+isLineComment ('-':xs) = isLineComment xs
+isLineComment (c:_) = not (isSymChar c)
+isLineComment [] = True
 
 skipLine :: Pos -> String -> (Pos, String)
 skipLine pos inp = case inp of
@@ -173,13 +176,14 @@ skipLine pos inp = case inp of
   c:cs -> skipLine (advC pos c) cs
 
 tabPos :: Pos -> Pos
-tabPos (Pos l c) = Pos l (((c `div` 8) + 1) * 8)
+tabPos (Pos l c) = Pos l (c + 8 - (c-1) `mod` 8)
 
 nlPos :: Pos -> Pos
 nlPos (Pos l _) = Pos (l + 1) 1
 
 advC :: Pos -> Char -> Pos
 advC (Pos l _) '\n' = Pos (l + 1) 1
+advC p '\t' = tabPos p
 advC (Pos l c) _ = Pos l (c + 1)
 
 -- | Skip nested {- -} comment.
@@ -205,34 +209,51 @@ lexName pos c cs acc =
 
 -- | Uppercase name, possibly qualified: M, M.N.X, M.x.
 lexConName :: Pos -> Char -> String -> [RawTok] -> Either String [RawTok]
-lexConName pos c cs acc = qualLoop pos [first] rest0
+lexConName pos c cs acc = qualLoop first rest0
   where
     first = c : takeWhile isIdChar cs
     rest0 = dropWhile isIdChar cs
-    qualLoop p segs rest = case rest of
+    qualLoop prefix rest = case rest of
       '.':d:more | isUpperChar d ->
         let seg = d : takeWhile isIdChar more
-        in qualLoop p (segs ++ [seg]) (dropWhile isIdChar more)
+        in qualLoop (prefix ++ ('.':seg)) (dropWhile isIdChar more)
       '.':d:more | isLowerChar d || d == '_' ->
         let leaf = d : takeWhile isIdChar more
-            rest' = dropWhile isIdChar more
-            modname = trimDot (concat (map (++ ".") segs))
-            text = modname ++ "." ++ leaf
-            sp = Span p (advanceN p text)
-        in lexRaw (spanEnd sp) rest' (RawTok sp (RKQId modname leaf) : acc)
+        in simple pos (prefix ++ ('.':leaf)) (RKQId prefix leaf) (dropWhile isIdChar more) acc
       '.':d:more | isSymChar d && d /= '.' ->
-        let modname = trimDot (concat (map (++ ".") segs))
-            op = d : takeWhile isSymChar more
-            name = modname ++ "." ++ op
+        let op = d : takeWhile isSymChar more
+            name = prefix ++ ('.':op)
             kind = if d == ':' then RKConSym name else RKVarSym name
-        in simple p name kind (dropWhile isSymChar more) acc
-      _ ->
-        let text = trimDot (concat (map (++ ".") (init segs ++ [last segs])))
-            sp = Span p (advanceN p text)
-        in lexRaw (spanEnd sp) rest (RawTok sp (RKCon text) : acc)
-    trimDot s = take (length s - 1) s
+        in simple pos name kind (dropWhile isSymChar more) acc
+      _ -> simple pos prefix (RKCon prefix) rest acc
 
 lexNum :: Pos -> Char -> String -> [RawTok] -> Either String [RawTok]
+lexNum pos '0' (p:xs) acc | p `elem` "bBoOxX" =
+  let base = if p `elem` "bB" then 2 else if p `elem` "oO" then 8 else 16
+      valid d = let i = digitVal d in i >= 0 && i < base
+      part d = valid d || d == '_'
+      ds = takeWhile part xs
+      rest = dropWhile part xs
+      raw = '0':p:ds
+      clean = filter (/= '_')
+      integer = case readIntB base (clean ds) of
+        Just i -> RKInt i
+        Nothing -> RKBig (clean raw)
+      asFloat text suffix = case suffix of
+        e:more | e == 'p' || e == 'P' -> case exponentDigits more of
+          Just (power,after) -> let literal = text ++ (e:power)
+                                in simple pos literal (RKFloat (clean literal)) after acc
+          Nothing -> Left (show pos ++ ": invalid hexadecimal exponent")
+        _ -> simple pos text (RKFloat (clean text ++ "p0")) suffix acc
+  in if null (clean ds) || last ds == '_' then Left (show pos ++ ": invalid radix literal")
+     else case rest of
+       '.':d:more | base == 16 && valid d ->
+         let frac = d:takeWhile part more
+         in if last frac == '_' then Left (show pos ++ ": invalid hexadecimal fraction")
+            else asFloat (raw ++ ('.':frac)) (dropWhile part more)
+       e:_ | base == 16 && (e == 'p' || e == 'P') -> asFloat raw rest
+       d:_ | isDigitChar d -> Left (show pos ++ ": digit outside literal base")
+       _ -> simple pos raw integer rest acc
 lexNum pos c cs acc =
   let digits = c : takeWhile (\d -> isDigitChar d || d == '_') cs
       rest = dropWhile (\d -> isDigitChar d || d == '_') cs
@@ -246,7 +267,7 @@ lexNum pos c cs acc =
       integer base ds text more = simple pos text (case readIntB base ds of
         Just i -> RKInt i
         Nothing -> RKBig (filter (/= '_') text)) more acc
-  in case lexExp rest of
+  in if last digits == '_' then Left (show pos ++ ": trailing underscore in number") else case lexExp rest of
     Just (exps, rest2) -> floating (digits ++ exps) rest2
     Nothing -> case rest of
       '.':d:_ | isDigitChar d ->
@@ -254,35 +275,23 @@ lexNum pos c cs acc =
             frac = takeWhile (\x -> isDigitChar x || x == '_') after1
             after2 = drop (length frac) after1
             text = digits ++ "." ++ frac
-        in case lexExp after2 of
+        in if last frac == '_' then Left (show pos ++ ": trailing underscore in fraction") else case lexExp after2 of
           Just (exps, more) -> floating (text ++ exps) more
           Nothing -> floating text after2
-      'x':h:_ | digits == "0" && isHexDigit h ->
-        let hs0 = takeWhile (\x -> isHexDigit x || x == '_') (drop 1 rest)
-            hs = filter (/= '_') hs0
-            rest' = drop (length hs0) (drop 1 rest)
-            text = "0x" ++ hs0
-        in integer 16 hs text rest'
-      'o':o:_ | digits == "0" && isOctDigit o ->
-        let os0 = takeWhile (\x -> isOctDigit x || x == '_') (drop 1 rest)
-            os = filter (/= '_') os0
-            rest' = drop (length os0) (drop 1 rest)
-            text = "0o" ++ os0
-        in integer 8 os text rest'
       _ -> integer 10 clean digits rest
 
 lexExp :: String -> Maybe (String, String)
 lexExp s = case s of
-  (e:r) | e == 'e' || e == 'E' -> case r of
-    '+':ds -> mkExp "+" ds
-    '-':ds -> mkExp "-" ds
-    _ -> mkExp "" r
+  (e:r) | e == 'e' || e == 'E' -> fmap (\(power,more) -> (e:power,more)) (exponentDigits r)
   _ -> Nothing
-  where
-    mkExp sign ds =
-      let digits = takeWhile isDigitChar ds
-      in if null digits then Nothing
-         else Just ('e' : sign ++ digits, drop (length digits) ds)
+
+exponentDigits :: String -> Maybe (String,String)
+exponentDigits input =
+  let (sign,ds) = case input of { c:cs | c == '+' || c == '-' -> ([c],cs); _ -> ("",input) }
+      part c = isDigitChar c || c == '_'
+      digits = takeWhile part ds
+  in if null digits || head digits == '_' || last digits == '_' then Nothing
+     else Just (sign ++ digits,dropWhile part ds)
 
 readIntB :: Int -> String -> Maybe Int
 readIntB radix = go 0
@@ -306,25 +315,6 @@ digitVal c
   | c >= 'A' && c <= 'F' = fromEnum c - fromEnum 'A' + 10
   | otherwise = -1
 
-isHexDigit :: Char -> Bool
-isHexDigit c = isDigitChar c || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
-
-isOctDigit :: Char -> Bool
-isOctDigit c = c >= '0' && c <= '7'
-
--- | '-' : line comment, or symbol (->, -->, -, ...).
-lexMinus :: Pos -> String -> [RawTok] -> Either String [RawTok]
-lexMinus pos cs acc = case cs of
-  '-':rest ->
-    if case rest of
-         (d:_) -> isSymChar d
-         [] -> False
-    then lexSym pos '-' cs acc
-    else
-      let (_, r) = skipLine pos ('-':rest)
-      in lexRaw pos r acc
-  _ -> lexSym pos '-' cs acc
-
 lexSym :: Pos -> Char -> String -> [RawTok] -> Either String [RawTok]
 lexSym pos c cs acc =
   let str = c : takeWhile isSymChar cs
@@ -334,6 +324,10 @@ lexSym pos c cs acc =
     "<-" -> simple pos str RKLArrow rest acc
     "=>" -> simple pos str RKFatArrow rest acc
     "::" -> simple pos str RKColon2 rest acc
+    "\x2192" -> simple pos str RKArrow rest acc
+    "\x2190" -> simple pos str RKLArrow rest acc
+    "\x21d2" -> simple pos str RKFatArrow rest acc
+    "\x2237" -> simple pos str RKColon2 rest acc
     ".." -> simple pos str RKDotDot rest acc
     _ ->
       if c == ':' then simple pos str (RKConSym str) rest acc
@@ -459,12 +453,12 @@ lexCharLit pos inp acc = case inp of
 
 -- Layout pass -----------------------------------------------------------
 
--- | Compute beginning-of-line flags.
-bolFlags :: [RawTok] -> [Bool]
-bolFlags toks = True : zipWith f (map rawSpan toks) (map rawSpan (drop 1 toks))
-  where
-    rawSpan (RawTok s _) = s
-    f prev cur = posLine (spanStart cur) > posLine (spanEnd prev)
+-- Layout needs the previous token's end line, including multiline strings.
+-- Pair the flag with its token in one pass rather than zipping four lists.
+markLines :: Int -> [RawTok] -> [(Bool,RawTok)]
+markLines _ [] = []
+markLines line (tok@(RawTok sp _):ts) =
+  (posLine (spanStart sp) > line,tok) : markLines (posLine (spanEnd sp)) ts
 
 data Ctx = CParen | CBrace | CLetBrace | CLay Int String
 
@@ -480,7 +474,7 @@ addLayout toks = case toks of
         in go [CLay ind "module"] zipped [TVLCurly sp ind]
     | otherwise -> go [] zipped []
   where
-    zipped = zip (bolFlags toks) toks
+    zipped = markLines 0 toks
     implicitModule (RKW "module") = False
     implicitModule (RKP '{') = False
     implicitModule _ = True
@@ -530,6 +524,11 @@ addLayout toks = case toks of
           RKW "case" -> case acc of
             TVarSym _ "\\" : _ -> case openLayout ctx0 "of" sp rest of
               (opens,next) -> go next rest (reverse (pre ++ [mkTok sp k] ++ opens) ++ acc)
+            _ -> go ctx0 rest (mkTok sp k : reverse pre ++ acc)
+          RKId "cases" -> case (acc,rest) of
+            (TVarSym _ "\\":_,(_,RawTok _ RKArrow):_) -> go ctx0 rest (mkTok sp k : reverse pre ++ acc)
+            (TVarSym _ "\\":_,_) -> case openLayout ctx0 "of" sp rest of
+              (opens,next) -> go next rest (reverse (pre ++ [TKw sp "cases"] ++ opens) ++ acc)
             _ -> go ctx0 rest (mkTok sp k : reverse pre ++ acc)
           RKQId _ "do" -> case openLayout ctx0 "do" sp rest of
             (opens, next) -> go next rest (reverse (pre ++ [mkTok sp k] ++ opens) ++ acc)
