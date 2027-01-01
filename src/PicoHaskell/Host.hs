@@ -1,6 +1,6 @@
 {-# LANGUAGE ForeignFunctionInterface #-}
 -- The only compiler I/O that needs a different implementation at stage 0.
-module PicoHask.Host where
+module PicoHaskell.Host where
 
 import System.Cmd (system)
 import System.Directory (doesFileExist)

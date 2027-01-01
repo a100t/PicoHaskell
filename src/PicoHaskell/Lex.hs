@@ -2,9 +2,9 @@
 -- Two phases: raw lexing (comments, literals, qualified names merged),
 -- then a layout pass inserting virtual '{', '}' and ';'.
 
-module PicoHask.Lex where
+module PicoHaskell.Lex where
 
-import PicoHask.SrcLoc
+import PicoHaskell.SrcLoc
 
 data Token
   = TId Span String          -- lowercase identifier

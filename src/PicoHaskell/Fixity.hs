@@ -1,9 +1,9 @@
 -- Fixity resolution: rewrite flat operator chains into trees.
 
-module PicoHask.Fixity where
+module PicoHaskell.Fixity where
 
-import PicoHask.SrcLoc
-import PicoHask.Ast
+import PicoHaskell.SrcLoc
+import PicoHaskell.Ast
 
 -- (precedence, associativity: 'l', 'r', 'n')
 type Fixities = [(String, (Int, Char))]

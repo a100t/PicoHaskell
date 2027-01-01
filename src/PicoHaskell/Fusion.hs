@@ -1,13 +1,13 @@
 -- Specialize closed scalar loops before closure conversion. Only expressions
 -- proven total on machine integers are admitted inside the loop. The outer
 -- argument must be demanded even on the first (possibly empty) iteration.
-module PicoHask.Fusion (fuseLoops, treeRules, rangeMap, listReducer, rangeUse, strictFold, producerFold) where
+module PicoHaskell.Fusion (fuseLoops, treeRules, rangeMap, listReducer, rangeUse, strictFold, producerFold) where
 
-import PicoHask.Core
-import PicoHask.Index
-import PicoHask.Type (Type(..), Scheme(..))
-import PicoHask.Worker (streamWorker)
-import PicoHask.Static (fits)
+import PicoHaskell.Core
+import PicoHaskell.Index
+import PicoHaskell.Type (Type(..), Scheme(..))
+import PicoHaskell.Worker (streamWorker)
+import PicoHaskell.Static (fits)
 
 type Env = [(String,Expr)]
 type Code = Either () String

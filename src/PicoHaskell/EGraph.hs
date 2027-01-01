@@ -1,16 +1,16 @@
 -- A bounded equality graph per application region. No e-class spans a
 -- binder. Congruence uses child class IDs; a hash is never an equality test.
-module PicoHask.EGraph (optimizeModule) where
+module PicoHaskell.EGraph (optimizeModule) where
 
-import PicoHask.Core
-import PicoHask.Demand (demands)
-import PicoHask.Ast (HsDecl)
-import PicoHask.Fusion (fuseLoops, treeRules, rangeMap, rangeUse, listReducer, strictFold, producerFold)
-import PicoHask.Index
-import PicoHask.Kernel (kernelPlans)
-import PicoHask.Static (versions)
-import PicoHask.Type (TypeInfo(..), Scheme(..), Type(..), intFunctionArity)
-import PicoHask.Worker (selectWorker, workerPlan, predicatePlan, callbackPlan, arithmeticLambda, scalarLeaf, entryOrder, selectExact, affineLoop, quadratic)
+import PicoHaskell.Core
+import PicoHaskell.Demand (demands)
+import PicoHaskell.Ast (HsDecl)
+import PicoHaskell.Fusion (fuseLoops, treeRules, rangeMap, rangeUse, listReducer, strictFold, producerFold)
+import PicoHaskell.Index
+import PicoHaskell.Kernel (kernelPlans)
+import PicoHaskell.Static (versions)
+import PicoHaskell.Type (TypeInfo(..), Scheme(..), Type(..), intFunctionArity)
+import PicoHaskell.Worker (selectWorker, workerPlan, predicatePlan, callbackPlan, arithmeticLambda, scalarLeaf, entryOrder, selectExact, affineLoop, quadratic)
 
 -- All rule families share the same extractor. Cost is in relative units,
 -- with stable ties so a neutral expansion never displaces the input.

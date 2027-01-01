@@ -4,17 +4,17 @@
 -- The implementation deliberately uses association lists only so that it can
 -- be compiled by MicroHs.
 
-module PicoHask.Core
+module PicoHaskell.Core
   ( Literal(..), immediateInt, literalByte, Expr(..), Bind(..), Clause(..), Right(..), Pattern(..)
   , ConInfo(..), CoreModule(..), desugarModule, liveProgram, liveLet, freeVarsExpr, lambdaSpine, Demand(..)
   , LModule(..), LClosure(..), LKind(..), LExpr(..), LBind(..), LClause(..)
   , LRight(..), IntTerm(..), IntBody(..), Entry(..), NativeType(..), foreignClosures, closureConvert, closureConvertWith
   ) where
 
-import qualified PicoHask.Ast as A
-import PicoHask.SrcLoc (Span)
-import PicoHask.Index
-import PicoHask.Pass
+import qualified PicoHaskell.Ast as A
+import PicoHaskell.SrcLoc (Span)
+import PicoHaskell.Index
+import PicoHaskell.Pass
 
 -- Core IR -------------------------------------------------------------------
 

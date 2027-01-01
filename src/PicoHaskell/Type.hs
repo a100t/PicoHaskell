@@ -1,17 +1,17 @@
 -- Hindley-Milner type inference for renamed and fixity-resolved modules.
 --
--- TypeInfo is keyed by the unique names produced by PicoHask.Ren.  Constructors
+-- TypeInfo is keyed by the unique names produced by PicoHaskell.Ren.  Constructors
 -- retain their source names.  The checker deliberately uses association lists
 -- throughout so that it remains usable by MicroHs.
 
-module PicoHask.Type where
+module PicoHaskell.Type where
 
-import PicoHask.Ast
-import PicoHask.SrcLoc
-import PicoHask.Index
-import PicoHask.Pass
-import PicoHask.Ren (RenTable, NameInfo(..), NameScope(..), patBinders)
-import PicoHask.Parse (exprSpan)
+import PicoHaskell.Ast
+import PicoHaskell.SrcLoc
+import PicoHaskell.Index
+import PicoHaskell.Pass
+import PicoHaskell.Ren (RenTable, NameInfo(..), NameScope(..), patBinders)
+import PicoHaskell.Parse (exprSpan)
 
 -- Types and schemes ---------------------------------------------------------
 
@@ -221,7 +221,7 @@ initialAliases =
    ("Word8", Alias [] (HTCon noSpan "Int"))]
 
 -- | Infer all value bindings and data constructors in a renamed module.
--- Operator chains must already have been handled by PicoHask.Fixity.
+-- Operator chains must already have been handled by PicoHaskell.Fixity.
 inferModule :: HsModule -> Either String TypeInfo
 inferModule = inferWithNames []
 

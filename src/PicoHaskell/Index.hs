@@ -1,6 +1,6 @@
 -- Persistent index for non-negative IDs. Low bits first so monotonically
 -- increasing fresh IDs give a balanced tree without rotations.
-module PicoHask.Index where
+module PicoHaskell.Index where
 
 import Data.List (foldl')
 

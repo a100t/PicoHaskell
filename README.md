@@ -1,14 +1,14 @@
 > **AI disclosure:** Much of this project was written with AI assistance,
-> including AI-generated code. PicoHask is experimental and can miscompile
+> including AI-generated code. PicoHaskell is experimental and can miscompile
 > programs. Review the generated C and check results independently before
 > relying on them.
 
-# PicoHask
+# PicoHaskell
 
-PicoHask compiles a subset of Haskell to C99. It's written in Haskell and
-can compile itself. The [bootstrap C file](bootstrap/picohask.c) contains
-the compiler, runtime and bundled library, so you can build PicoHask with
-just a C toolchain.
+PicoHaskell (`phs`) compiles a subset of Haskell to C99. It's written in
+Haskell and can compile itself. The [bootstrap C file](bootstrap/phs.c)
+contains the compiler, runtime and bundled library, so you can build `phs`
+with just a C toolchain.
 
 ## Build
 
@@ -20,7 +20,7 @@ GCC-compatible command line and Windows or POSIX system APIs.
 ```sh
 cc -std=c99 build.c -o build
 ./build
-./picohask --version
+./phs --version
 ```
 
 **Windows (PowerShell with MinGW GCC):**
@@ -28,21 +28,21 @@ cc -std=c99 build.c -o build
 ```powershell
 gcc -std=c99 build.c -o build.exe
 ./build.exe
-./picohask.exe --version
+./phs.exe --version
 ```
 
-The default build uses only [`build.c`](build.c) and `bootstrap/picohask.c`.
+The default build uses only [`build.c`](build.c) and `bootstrap/phs.c`.
 The driver accepts `CC`, `CFLAGS`, `STACK_FLAGS` and `LDLIBS` overrides.
 You can also compile the bootstrap directly:
 
 ```sh
 # Unix
-cc -std=c99 -Os bootstrap/picohask.c -lm -o picohask
+cc -std=c99 -Os bootstrap/phs.c -lm -o phs
 ```
 
 ```powershell
 # MinGW: reserve stack space for large programs, including the compiler.
-gcc -std=c99 -Os -s '-Wl,--stack,1073741824' bootstrap/picohask.c -o picohask.exe
+gcc -std=c99 -Os -s '-Wl,--stack,1073741824' bootstrap/phs.c -o phs.exe
 ```
 
 ## Compile a program
@@ -53,22 +53,23 @@ Save this as `Hello.hs`:
 module Main where
 
 main :: IO ()
-main = putStrLn "Hello from PicoHask!"
+main = putStrLn "Hello from PicoHaskell!"
 ```
 
 ```sh
-./picohask Hello.hs -o hello
+./phs Hello.hs -o hello
 ./hello
 ```
 
-On Windows, run `./picohask.exe Hello.hs -o hello.exe` and `./hello.exe`.
-PicoHask uses `CC` to build executables (default: `cc` on Unix, `gcc` on
-Windows). To inspect the generated C, use `./picohask --emit-c Hello.hs -o hello.c`.
+On Windows, run `./phs.exe Hello.hs -o hello.exe` and `./hello.exe`.
+You can put `phs` on your `PATH` and run it from any project directory.
+It uses `CC` to build executables (default: `cc` on Unix, `gcc` on
+Windows). To inspect the generated C, use `phs --emit-c Hello.hs -o hello.c`.
 The output includes the runtime. `--no-opt` skips optional optimizations,
 `-i DIR` adds a source directory, and `--help` lists all options.
 
-For repeated builds, run `./build runtime` and set `PICOHASK_RTS_OBJECT`
-to the absolute path of `picohask-rt.o`. PicoHask will link that object
+For repeated builds, run `./build runtime` and set `PHS_RTS_OBJECT`
+to the absolute path of `phs-rt.o`. PicoHaskell will link that object
 instead of recompiling the runtime. Rebuild it after runtime changes.
 Use `--emit-module` to write just the C that links against this object.
 
@@ -85,7 +86,7 @@ GHC libraries or Template Haskell may require changes.
 
 Start in [`src/Main.hs`](src/Main.hs) at `compileFile`. Follow `main` from
 the example above through these calls. Compiler modules live in
-[`src/PicoHask/`](src/PicoHask/).
+[`src/PicoHaskell/`](src/PicoHaskell/).
 
 | Call | What to look for |
 | --- | --- |
@@ -93,7 +94,7 @@ the example above through these calls. Compiler modules live in
 | `loadUnit` → `linkUnit` | `Link.hs` loads imports before their users. `Fixity.hs` resolves operators, records and `do`. `Ren.hs` gives each binding a unique name. |
 | `inferUnit` → `specializeUses` | `Type.hs` checks mutually recursive bindings together. `Specialize.hs` replaces overloaded operations with concrete implementations or dictionary arguments. |
 | `finishProgram` → `desugarModule` | `Core.hs` turns equations and patterns into a smaller expression language. `closureConvertWith` makes each function's captured variables explicit. |
-| `emitModule` → `writeProgram` | `Emit.hs` checks the reachable C entries before the driver opens the output. `Main.hs` writes the runtime and entries in fragments. [`rt/picohask.h`](rt/picohask.h) defines the entry layout. [`rt/rt.c`](rt/rt.c) evaluates lazy values and runs IO. |
+| `emitModule` → `writeProgram` | `Emit.hs` checks the reachable C entries before the driver opens the output. `Main.hs` writes the runtime and entries in fragments. [`rt/phs.h`](rt/phs.h) defines the entry layout. [`rt/rt.c`](rt/rt.c) evaluates lazy values and runs IO. |
 
 For a first read, follow `--no-opt`. In optimized mode `EGraph.hs` compares
 equivalent expressions within one lexical scope. For example, it can pass
@@ -133,12 +134,12 @@ Three rules explain much of the code:
 
 Edit [`src/`](src/), [`lib/base/`](lib/base/) or [`rt/`](rt/). Register
 new bundled library modules in the manifest in `build.c`. `./build sources`
-embeds the runtime and library in `bin/generated/PicoHask/Runtime.hs`.
+embeds the runtime and library in `bin/generated/PicoHaskell/Runtime.hs`.
 Both `regen` and `verify` generate this file automatically. The Unicode
 tables ship in `rt/unicode.h`; [`rt/gen-chars.hs`](rt/gen-chars.hs) is
 only needed to update them.
 
-For runtime development, `PICOHASK_HOME` can point to a checkout to read
+For runtime development, `PHS_HOME` can point to a checkout to read
 its `rt/` files instead of the embedded copies. Unset it for bootstrapping.
 
 ```sh
@@ -149,8 +150,8 @@ its `rt/` files instead of the embedded copies. Unset it for bootstrapping.
 
 `regen` compiles the previous C seed, then uses that compiler to build
 `src/Main.hs` and its imports. Each generation compiles the same sources.
-The driver replaces `bootstrap/picohask.c` only after two consecutive C
+The driver replaces `bootstrap/phs.c` only after two consecutive C
 outputs match, allowing for CRLF line endings. `verify` checks that the
 current seed reproduces itself without replacing it. This checks build
 reproducibility; it doesn't establish correctness for other programs.
-The last `./build` builds the new `picohask` executable.
+The last `./build` builds the new `phs` executable.

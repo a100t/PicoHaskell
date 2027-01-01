@@ -1,11 +1,11 @@
 -- Resolve constrained operators after the group's substitution is complete.
-module PicoHask.Specialize where
+module PicoHaskell.Specialize where
 
-import PicoHask.Ast
-import PicoHask.Fixity
-import PicoHask.Index
-import PicoHask.SrcLoc
-import PicoHask.Type
+import PicoHaskell.Ast
+import PicoHaskell.Fixity
+import PicoHaskell.Index
+import PicoHaskell.SrcLoc
+import PicoHaskell.Type
 
 methodName :: String -> String -> String
 methodName ty method = "\0instance:" ++ ty ++ ":" ++ method

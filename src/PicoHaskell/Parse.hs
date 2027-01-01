@@ -1,11 +1,11 @@
 -- Recursive-descent parser: [Token] -> HsModule.
 
-module PicoHask.Parse where
+module PicoHaskell.Parse where
 
-import PicoHask.SrcLoc
-import PicoHask.Lex
-import PicoHask.Ast
-import PicoHask.Pass
+import PicoHaskell.SrcLoc
+import PicoHaskell.Lex
+import PicoHaskell.Ast
+import PicoHaskell.Pass
 
 type P a = Pass [Token] a
 

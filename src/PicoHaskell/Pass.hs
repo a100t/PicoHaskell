@@ -1,7 +1,7 @@
 -- A compiler pass threads its own state and stops at the first diagnostic.
 -- Keeping failure outside (a,s) also lets parser alternatives retry from
 -- the original input without a separate rollback operation.
-module PicoHask.Pass (Pass(..), abort, inspect, modify) where
+module PicoHaskell.Pass (Pass(..), abort, inspect, modify) where
 
 newtype Pass s a = Pass { runPass :: s -> Either String (a,s) }
 

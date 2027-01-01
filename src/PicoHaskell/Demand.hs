@@ -1,10 +1,10 @@
 -- A call may evaluate one argument directly if the callee's first action
 -- is to demand it. A summary is (saturated arity, zero-based argument).
 -- Unknown calls, lazy patterns and returning a variable prove nothing.
-module PicoHask.Demand (demands) where
+module PicoHaskell.Demand (demands) where
 
-import PicoHask.Core
-import PicoHask.Index
+import PicoHaskell.Core
+import PicoHaskell.Index
 
 type Summary = (Int,Int)
 

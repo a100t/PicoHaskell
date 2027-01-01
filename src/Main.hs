@@ -1,19 +1,19 @@
--- PicoHask compiler driver.
+-- PicoHaskell compiler driver.
 
 module Main where
 
-import PicoHask.Ast
-import PicoHask.Core
-import PicoHask.Diagnostic
-import PicoHask.Emit
-import PicoHask.EGraph
-import PicoHask.Lex
-import PicoHask.Link
-import PicoHask.Parse
-import PicoHask.Ren
-import PicoHask.Runtime
-import PicoHask.Type
-import PicoHask.Host
+import PicoHaskell.Ast
+import PicoHaskell.Core
+import PicoHaskell.Diagnostic
+import PicoHaskell.Emit
+import PicoHaskell.EGraph
+import PicoHaskell.Lex
+import PicoHaskell.Link
+import PicoHaskell.Parse
+import PicoHaskell.Ren
+import PicoHaskell.Runtime
+import PicoHaskell.Type
+import PicoHaskell.Host
 
 main :: IO ()
 main = do
@@ -21,15 +21,15 @@ main = do
   case args of
     ["--help"] -> putStr usage
     ["-h"] -> putStr usage
-    ["--version"] -> putStrLn "PicoHask (development build)"
+    ["--version"] -> putStrLn "PicoHaskell (development build)"
     _ -> driver True [] [] [] 0 args
 
 usage :: String
 usage = unlines
-  [ "PicoHask - compile Haskell to C99"
-  , "usage: picohask [OPTIONS] INPUT.hs -o OUTPUT"
+  [ "PicoHaskell - compile Haskell to C99"
+  , "usage: phs [OPTIONS] INPUT.hs -o OUTPUT"
   , "  --emit-c             Write standalone C instead of an executable"
-  , "  --emit-module        Write C to link with picohask-rt.o"
+  , "  --emit-module        Write C to link with phs-rt.o"
   , "  --link FILE          Link a C source or object (repeatable)"
   , "  --no-opt             Skip optional optimizations"
   , "  -i DIR               Add a module search directory"
@@ -55,7 +55,7 @@ driver optimize dirs cpp links mode args = case args of
     [input, "-o", output] | mode == 0 || null links -> do
       let root = reverse (dropWhile (\c -> c /= '/' && c /= '\\') (reverse input))
           options = Project (root:reverse (map directory dirs)) (reverse (filter (/= "-XNoImplicitPrelude") cpp))
-                     (output ++ ".picohask.pp") ("-XNoImplicitPrelude" `elem` cpp)
+                     (output ++ ".phs.pp") ("-XNoImplicitPrelude" `elem` cpp)
       src <- readSource options input
       compiled <- compileFile options optimize input src
       case compiled of
@@ -105,8 +105,8 @@ type Program = (Bool,[String]) -- needs platform adapter, validated C fragments
 
 compileExecutable :: [String] -> String -> String -> String -> Program -> IO ()
 compileExecutable links input src output code = do
-      let cfile = output ++ ".picohask.c"
-      object <- hostEnv "PICOHASK_RTS_OBJECT"
+      let cfile = output ++ ".phs.c"
+      object <- hostEnv "PHS_RTS_OBJECT"
       writeProgram cfile (not (null object)) code
       platform <- hostEnv "OS"
       let libs = if platform == "Windows_NT" then [] else ["-lm"]
@@ -117,10 +117,10 @@ compileExecutable links input src output code = do
 
 writeProgram :: String -> Bool -> Program -> IO ()
 writeProgram output split (enabled,code) = do
-  home <- hostEnv "PICOHASK_HOME"
+  home <- hostEnv "PHS_HOME"
   let source file embedded = if null home then return embedded else hostRead (home ++ "/rt/" ++ file)
       flag = if enabled then platformFlag else ""
-  header <- source "picohask.h" runtimeHeader
+  header <- source "phs.h" runtimeHeader
   prefix <- if split then return [header,"\n"] else do
     tables <- source "unicode.h" runtimeUnicode
     runtime <- source "rt.c" runtimeImplementation

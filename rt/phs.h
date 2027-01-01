@@ -1,4 +1,4 @@
-/* PicoHask runtime ABI shared by the runtime and generated C code.
+/* PicoHaskell runtime ABI shared by the runtime and generated C code.
    The Uhs and uhs_ prefixes are part of the C interface. */
 #ifndef UHS_H
 #define UHS_H

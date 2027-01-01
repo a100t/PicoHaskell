@@ -2,9 +2,9 @@
 -- The passes keep their small Either String interface; this module recognizes
 -- their optional leading source span and adds the source excerpt centrally.
 
-module PicoHask.Diagnostic (renderDiagnostic) where
+module PicoHaskell.Diagnostic (renderDiagnostic) where
 
-import PicoHask.SrcLoc
+import PicoHaskell.SrcLoc
 
 renderDiagnostic :: String -> String -> String -> String
 renderDiagnostic filename source err =

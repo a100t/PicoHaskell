@@ -1,11 +1,11 @@
 -- Lower explicitly strict, monomorphic numeric loops. The accepted terms
 -- are total scalar operations on already demanded arguments. In particular
 -- there is no substitution of a general Haskell expression into C text.
-module PicoHask.Kernel (kernelPlans) where
+module PicoHaskell.Kernel (kernelPlans) where
 
-import PicoHask.Ast
-import PicoHask.Index
-import PicoHask.Type
+import PicoHaskell.Ast
+import PicoHaskell.Index
+import PicoHaskell.Type
 
 -- True is Double; False is the unsigned bit representation of an Int.
 type Scalars = [(String,(Bool,String))]

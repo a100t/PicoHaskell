@@ -1,8 +1,8 @@
 -- Abstract syntax tree for the source language.
 
-module PicoHask.Ast where
+module PicoHaskell.Ast where
 
-import PicoHask.SrcLoc
+import PicoHaskell.SrcLoc
 
 type ModuleName = String
 type QName = [String]       -- path + leaf; ["Prelude","map"], ["x"]

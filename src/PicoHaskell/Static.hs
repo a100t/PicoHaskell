@@ -1,12 +1,12 @@
 -- Bounded specializations for calls with a known function or instance.
 -- Only scalar copies are admitted. The ordinary entry remains available
 -- to partial applications, escaping functions and other instantiations.
-module PicoHask.Static (versions, fits) where
+module PicoHaskell.Static (versions, fits) where
 
-import PicoHask.Core
-import PicoHask.Index
-import PicoHask.Type (Scheme(..), Type(..), intFunctionArity, isQualifiedFunction)
-import PicoHask.Worker (workerPlan)
+import PicoHaskell.Core
+import PicoHaskell.Index
+import PicoHaskell.Type (Scheme(..), Type(..), intFunctionArity, isQualifiedFunction)
+import PicoHaskell.Worker (workerPlan)
 
 type Request = (String,Int,String) -- callee, static position, actual argument
 

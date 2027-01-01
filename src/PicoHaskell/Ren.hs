@@ -1,12 +1,12 @@
 -- Lexical renaming.  Binding occurrences receive unique internal names while
 -- unresolved names are left alone for the later import/module resolver.
 
-module PicoHask.Ren where
+module PicoHaskell.Ren where
 
-import PicoHask.Ast
-import PicoHask.SrcLoc
-import PicoHask.Index
-import PicoHask.Pass
+import PicoHaskell.Ast
+import PicoHaskell.SrcLoc
+import PicoHaskell.Index
+import PicoHaskell.Pass
 
 data NameScope = TopName | LocalName
 

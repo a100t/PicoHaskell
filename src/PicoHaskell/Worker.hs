@@ -1,9 +1,9 @@
 -- Demand-checked lowering of closed, first-order integer functions.
-module PicoHask.Worker (selectWorker, workerPlan, predicatePlan, callbackPlan, arithmeticLambda, workerRefs, scalarLeaf, entryOrder, foldOrder, streamWorker, selectExact, affineLoop, quadratic) where
+module PicoHaskell.Worker (selectWorker, workerPlan, predicatePlan, callbackPlan, arithmeticLambda, workerRefs, scalarLeaf, entryOrder, foldOrder, streamWorker, selectExact, affineLoop, quadratic) where
 
-import PicoHask.Core
-import PicoHask.Index
-import PicoHask.Type (Scheme(..),Type(..),intFunctionArity)
+import PicoHaskell.Core
+import PicoHaskell.Index
+import PicoHaskell.Type (Scheme(..),Type(..),intFunctionArity)
 
 data Target = Target String Int (Names Int) Bool [(Int,Int)]
 

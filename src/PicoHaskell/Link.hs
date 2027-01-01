@@ -1,16 +1,16 @@
 -- Source-unit interfaces. Keep import visibility separate from the global
 -- supply of renamer IDs and type variables used by whole-program Core.
-module PicoHask.Link where
+module PicoHaskell.Link where
 
-import PicoHask.Ast
-import PicoHask.SrcLoc
-import PicoHask.Fixity
-import PicoHask.Ren
-import PicoHask.Type
-import PicoHask.Index
-import PicoHask.Pass (runPass)
-import PicoHask.Specialize
-import PicoHask.Runtime (librarySources)
+import PicoHaskell.Ast
+import PicoHaskell.SrcLoc
+import PicoHaskell.Fixity
+import PicoHaskell.Ren
+import PicoHaskell.Type
+import PicoHaskell.Index
+import PicoHaskell.Pass (runPass)
+import PicoHaskell.Specialize
+import PicoHaskell.Runtime (librarySources)
 
 data Export = Export Char String String String [String]
   -- namespace, source spelling, defining name, parent type, record fields
@@ -674,7 +674,7 @@ standardSource "System.Directory" = Just (unlines
   , "setModificationTime path t = setMtimeNS path (toUnixNS t)" ])
 standardSource "System.Info" = Just (unlines
   [ "module System.Info (os,arch,compilerName) where", "import Uhs.PrimSystem"
-  , "os = hostSystem 0", "arch = hostSystem 1", "compilerName = \"picohask\"" ])
+  , "os = hostSystem 0", "arch = hostSystem 1", "compilerName = \"phs\"" ])
 standardSource "System.Environment" = Just (unlines
   [ "module System.Environment (getArgs,getEnvironment,getExecutablePath,lookupEnv) where"
   , "import Uhs.PrimProcess"

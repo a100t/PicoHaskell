@@ -1,5 +1,5 @@
-/* Build PicoHask from the repository root: cc -std=c99 build.c -o build && ./build
-   The default build needs only this driver and bootstrap/picohask.c. */
+/* Build PicoHaskell from the repository root: cc -std=c99 build.c -o build && ./build
+   The default build needs only this driver and bootstrap/phs.c. */
 #include <errno.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -29,9 +29,9 @@
 #define RUN "./"
 #define BIN "bin/"
 #endif
-#define SEED "bootstrap/picohask.c"
-#define ROOT "picohask" EXE
-#define DATA "bin/generated/PicoHask/Runtime.hs"
+#define SEED "bootstrap/phs.c"
+#define ROOT "phs" EXE
+#define DATA "bin/generated/PicoHaskell/Runtime.hs"
 #define COUNT(a) (sizeof(a)/sizeof((a)[0]))
 
 static void die(const char *what) {
@@ -128,13 +128,13 @@ static void sources(void) {
     "Text.Parsec.String", "Uhs.Base", "Uhs.Ratio", "Uhs.Tree"
   };
   static const char *const rt[][2] = {
-    {"runtimeHeader","rt/picohask.h"}, {"runtimeImplementation","rt/rt.c"},
+    {"runtimeHeader","rt/phs.h"}, {"runtimeImplementation","rt/rt.c"},
     {"runtimeUnicode","rt/unicode.h"}, {"runtimePlatform","rt/platform.h"}
   };
   directory("bin/generated");
-  directory("bin/generated/PicoHask");
+  directory("bin/generated/PicoHaskell");
   FILE *out = open_file(DATA,"wb");
-  fputs("-- Generated data; edit rt/ or lib/base/ instead.\nmodule PicoHask.Runtime where\n",out);
+  fputs("-- Generated data; edit rt/ or lib/base/ instead.\nmodule PicoHaskell.Runtime where\n",out);
   for (size_t i = 0; i < COUNT(rt); ++i) {
     fprintf(out,"\n%s :: String\n%s = ",rt[i][0],rt[i][0]);
     embed(out,rt[i][1]);
@@ -176,7 +176,7 @@ static void publish(const char *candidate) {
 static void bootstrap(int upgrade) {
   static const char *const stages[] = {SEED,"bin/stage1.c","bin/stage2.c","bin/stage3.c"};
   const char *compiler = BIN "candidate" EXE;
-  if (*setting("PICOHASK_HOME","")) die("unset PICOHASK_HOME for reproducible bootstrap");
+  if (*setting("PHS_HOME","")) die("unset PHS_HOME for reproducible bootstrap");
 #ifdef RLIMIT_STACK
   /* A large whole-program job may exceed the shell's default stack. */
   struct rlimit limit;
@@ -211,7 +211,7 @@ int main(int argc, char **argv) {
   if (!strcmp(cmd,"sources")) sources();
   else if (!strcmp(cmd,"verify")) bootstrap(0);
   else if (!strcmp(cmd,"regen")) bootstrap(1);
-  else if (!strcmp(cmd,"runtime")) compile("-DUHS_NO_INVOKE_FALLBACK -c rt/rt.c","picohask-rt.o");
+  else if (!strcmp(cmd,"runtime")) compile("-DUHS_NO_INVOKE_FALLBACK -c rt/rt.c","phs-rt.o");
   else die("usage: build [build|sources|verify|regen|runtime]");
   return 0;
 }

@@ -1,6 +1,8 @@
 # Local compilers and generated output
 /bin/
 /build
+/phs
+/phs-*
 /picohask
 /picohask-*
 /uhs
@@ -10,6 +12,8 @@
 *.hi
 *.dyn_hi
 *.dyn_o
+*.phs.c
+*.phs.pp
 *.picohask.c
 *.picohask.pp
 *.uhs.c

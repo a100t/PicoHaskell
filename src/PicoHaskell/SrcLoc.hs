@@ -1,6 +1,6 @@
 -- Source locations and spans.
 
-module PicoHask.SrcLoc where
+module PicoHaskell.SrcLoc where
 
 data Pos = Pos { posLine :: Int, posCol :: Int }
 

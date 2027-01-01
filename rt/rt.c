@@ -1,7 +1,7 @@
-/* PicoHask runtime: heap, Cheney copying GC, stack, primitives and IO.
-   See picohask.h for the ABI contract with generated code. */
+/* PicoHaskell runtime: heap, Cheney copying GC, stack, primitives and IO.
+   See phs.h for the ABI contract with generated code. */
 #ifndef UHS_H
-#include "picohask.h"
+#include "phs.h"
 #endif
 #include <stdio.h>
 #include <stdlib.h>
@@ -53,7 +53,7 @@ static uint64_t uhs_cells, uhs_words, uhs_limb_requests, uhs_limb_mallocs, uhs_r
 static size_t uhs_max_live;
 static uint64_t uhs_copied;
 static void uhs_stats(void) {
-  fprintf(stderr,"PicoHask cells=%llu bytes=%llu collections=%zu space_bytes=%zu limb_requests=%llu limb_mallocs=%llu max_live_bytes=%zu copied_bytes=%llu reservations=%llu\n",
+  fprintf(stderr,"PicoHaskell cells=%llu bytes=%llu collections=%zu space_bytes=%zu limb_requests=%llu limb_mallocs=%llu max_live_bytes=%zu copied_bytes=%llu reservations=%llu\n",
     (unsigned long long)uhs_cells,(unsigned long long)(uhs_words*sizeof(W)),
     uhs_gc_count,uhs_heapW*sizeof(W),(unsigned long long)uhs_limb_requests,
     (unsigned long long)uhs_limb_mallocs,uhs_max_live*sizeof(W),
@@ -183,7 +183,7 @@ W uhs_builtin_unit(void) { return UHS_UNIT; }
 
 void uhs_die(const char *msg) {
   fflush(stdout);
-  fprintf(stderr, "picohask: runtime error: %s\n", msg);
+  fprintf(stderr, "phs: runtime error: %s\n", msg);
   exit(1);
 }
 
@@ -324,7 +324,7 @@ static void uhs_gc_(UhsRT *rt, size_t target_words) {
   for (UhsRoot *r = rt->roots; r; r = r->next) {
     W v = *r->slot;
     if (v && UHS_ISPTR(v) && uhs_in_heap((W *)v)) {
-      fprintf(stderr, "picohask: stale scoped root %p at %p\n", (void *)v, (void *)r->slot);
+      fprintf(stderr, "phs: stale scoped root %p at %p\n", (void *)v, (void *)r->slot);
       abort();
     }
   }
@@ -4048,7 +4048,7 @@ static W uhs_runtime_invoke(UhsRT *rt, int label, W node, int argc, W *argv) {
       UhsBuf buf;
       uhs_buf_string(rt,&buf,a);
       fflush(stdout);
-      fputs("picohask: runtime error: ", stderr);
+      fputs("phs: runtime error: ", stderr);
       if (buf.size) fwrite(buf.data, 1, buf.size, stderr);
       fputc('\n', stderr);
       uhs_buf_end(rt,&buf);
@@ -4432,11 +4432,11 @@ static W uhs_schedule(UhsRT *rt, W action) {
           W ex = ((W *)t->slots[3])[1];
           fflush(stdout);
           if (uhs_info_at((W *)ex) == &uhs_info_typed) {
-            fputs("picohask: uncaught exception: ",stderr);
+            fputs("phs: uncaught exception: ",stderr);
             W messages = uhs_eval(rt,((W *)ex)[2]);
             uhs_host_write(rt,stderr,((W *)messages)[2]);
           } else {
-            fputs("picohask: uncaught IO error: ",stderr);
+            fputs("phs: uncaught IO error: ",stderr);
             uhs_host_write(rt,stderr,((W *)ex)[2]);
           }
           fputc('\n',stderr);
