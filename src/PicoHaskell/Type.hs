@@ -344,7 +344,7 @@ bindVar sp v t
       TRigid w | enumId w -> store
       TCon n -> do
         kinds <- getKinds
-        if n `elem` ["Int","Char","Bool"] || any (\(k,_) -> k == enumKey n) kinds
+        if n `elem` ["Int","Integer","Char","Bool"] || any (\(k,_) -> k == enumKey n) kinds
           then store else invalidEnum
       _ -> invalidEnum
   | integralId v = case t of
@@ -449,7 +449,7 @@ remember sp name ty = updateEvidence (\ev ->
       TFun (TApp m _) _ | name `elem` ["null","length","\0io:toList"] -> NeedConstructor m:held
       _ | isEffect name -> NeedConstructor (actionConstructor ty) : NeedType (effectParameter name ty) : held
       TFun _ result | name == "toEnum" -> NeedType result:held
-      TFun arg _ | name == "fromEnum" -> NeedType arg:held
+      TFun arg _ | name `elem` ["fromEnum","succ","pred"] -> NeedType arg:held
       TFun arg _ | name == "\0io:%" -> NeedType arg:held
       _ | name `elem` ["minBound","maxBound","\0integerRange"] -> NeedType ty:held
       -- A product of Num dictionaries is just as polymorphic as one.
@@ -478,7 +478,7 @@ monoidMethods = ["mempty","mappend","mconcat","<>"]
 
 needsEvidence :: String -> Bool
 needsEvidence n = isClassMethod n || isGiven n || isQualifiedFunction n || n `elem` monoidMethods || isReflection n || isEffect n || n `elem` ["\0io:toList","\0io:%","showList","foldr","minBound","maxBound","\0integerRange"] ||
-  isStackPrimitive n || isActionMethod n || n `elem` ["\0io:bigLiteral","show","shows","showsPrec","print","==","/=","<",">","<=",">=","compare","min","max","toInteger","fromInteger","fromRational","negate","abs","null","length","fromEnum","toEnum","encodeFloat"]
+  isStackPrimitive n || isActionMethod n || n `elem` ["\0io:bigLiteral","show","shows","showsPrec","print","==","/=","<",">","<=",">=","compare","min","max","toInteger","fromInteger","fromRational","negate","abs","null","length","fromEnum","toEnum","succ","pred","encodeFloat"]
 
 -- Higher-kinded methods all return m a. Keep m monomorphic until the
 -- enclosing signature or use fixes it; a and the other arguments stay free.
@@ -1037,6 +1037,8 @@ builtinEnv =
   , ("chr", mono (TFun tInt tChar))
   , ("fromEnum", Scheme [enumBase] (TFun (TVar enumBase) tInt))
   , ("toEnum", Scheme [enumBase] (TFun tInt (TVar enumBase)))
+  , ("succ", Scheme [enumBase] (TFun (TVar enumBase) (TVar enumBase)))
+  , ("pred", Scheme [enumBase] (TFun (TVar enumBase) (TVar enumBase)))
   , ("print", forall1 (\a -> TFun a (tIO tUnit)))
   , ("putStr", mono (TFun tString (tIO tUnit)))
   , ("putStrLn", mono (TFun tString (tIO tUnit)))
@@ -1800,6 +1802,16 @@ constructorScheme typeName params con = do
 
 -- Expressions --------------------------------------------------------------
 
+-- Defer the concrete enumeration until the surrounding result type is
+-- known, e.g. [minBound .. maxBound] :: [Colour].
+ordinalRange :: Span -> Type -> TI Type
+ordinalRange sp item = do
+  i <- freshId
+  unifyAt sp item (TVar (enumBase+i))
+  value <- currentType item
+  remember sp "\0integerRange" value
+  pure (TList value)
+
 inferExpr :: TypeEnv -> HsExpr -> TI Type
 inferExpr env e = case e of
   HsVar sp q -> lookupValue sp env q
@@ -1869,6 +1881,9 @@ inferExpr env e = case e of
     case t of
       TCon "Char" -> pure tString
       TCon "Integer" -> remember sp "\0integerRange" t >> pure (TList t)
+      TCon "Int" -> pure (TList tInt)
+      TCon _ -> ordinalRange sp item
+      TVar v | not (numericId v || integralId v || fractionalId v) -> ordinalRange sp item
       -- A surrounding signature can still choose Integer. Keep this
       -- variable connected to the range until specialization in this unit.
       TVar _ | overloaded -> do

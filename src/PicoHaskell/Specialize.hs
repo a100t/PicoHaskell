@@ -55,7 +55,20 @@ expandInstances m symbols imported inherited original = fmap concat (mapM expand
     qualify n = maybe n id (lookup ('t':n) symbols)
     -- Resolve qualified built-in class heads through the import view before
     -- checking superclass relationships. The method binders remain local.
-    ds = map resolveClass original ++ concatMap derivedActions original ++ concatMap (derivedEffects m) original
+    ds = map resolveClass original ++ concatMap derivedActions original ++ concatMap (derivedEffects m) original ++ concatMap decoder original
+    -- fromEnum reads the ordinal stored in the constructor header. Its
+    -- inverse is one shared function in the defining module, not a fresh
+    -- constructor list at each call. Normal reachability removes unused ones.
+    decoder (HsDataDecl sp _ t [] cs deriv) | any enumClass deriv && not (null cs) && all nullary cs =
+      let key = dictionaryKey "toEnum" (qualify t)
+          row i c = HsMatch sp key [PIntLit sp i] (HsUnRhs (HsCon sp [c]) [])
+      in [HsTypeSig sp [key] Nothing (HTFun sp (HTCon sp "Int") (HTCon sp t)),
+          HsFunBind sp [row i c | (i,HsConDecl _ c _) <- zip [0..] cs]]
+    decoder _ = []
+    nullary (HsConDecl _ _ []) = True
+    nullary _ = False
+    enumClass (HTCon _ "Enum") = True
+    enumClass _ = False
     resolveClass (HsInstDecl sp ctx (HTApp s (HTCon loc cls) target) methods)
       | qualify cls `elem` ("MonadTrans":actionClasses) =
           HsInstDecl sp ctx (HTApp s (HTCon loc (qualify cls)) target) methods
@@ -989,17 +1002,45 @@ specializeUses unit keys own (S _ sub _ _ _ ev) ds = do
              in case lookup (dictionaryKey "elems" (outer t)) own of
                Just impl -> Right (HsVar sp [impl])
                Nothing -> Left (show sp ++ ": no Foldable instance for " ++ prettyType t)
-    select :: (Span,String,Type) -> Either String [(UseKey,HsExpr)]
-    select (_,n,_) | isGiven n || stackFunction n || isStackPrimitive n = Right []
-    select (sp,n,ty) | n == "minBound" || n == "maxBound" = do
-      let lower = n == "minBound"
-          limit a b = if lower then a else b
-      bound <- case applySubst sub ty of
+    boundFor sp n ty =
+      let limit a b = if n == "minBound" then a else b
+      in case ty of
         TCon "Int" -> Right (limit (HsNegApp sp (HsIntLit sp minBound)) (HsIntLit sp maxBound))
         TCon "Bool" -> Right (HsCon sp [limit "False" "True"])
         TCon "Char" -> Right (HsCharLit sp (toEnum (limit 0 1114111)))
         TCon "#Uhs.Base.Ordering" -> Right (HsCon sp [limit "#Uhs.Base.LT" "#Uhs.Base.GT"])
+        TCon t | Just c <- lookup (dictionaryKey n t) own -> Right (HsCon sp [c])
+        TTuple ts -> fmap (HsTuple sp) (mapM (boundFor sp n) ts)
         t -> Left (show sp ++ ": cannot select Bounded instance for " ++ prettyType t)
+    enumMethod "toEnum" "Bool" = lookup "\0boolFromCode" own
+    enumMethod "toEnum" "Char" = Just "toEnum"
+    enumMethod "toEnum" "Integer" = Just "id"
+    enumMethod "fromEnum" "Integer" = Just "\0io:integerToInt"
+    enumMethod n t = lookup (dictionaryKey n t) own
+    -- Resolve one step with the same methods as ranges. Keep the Int
+    -- boundary checks ahead of wrapping arithmetic; Integer has no bound.
+    neighbour sp n t = do
+      let up = n == "succ"
+          arg = "\0neighbour"
+          var k = HsVar sp [k]
+          value = var arg
+          op f a b = HsApp sp (HsApp sp (var f) a) b
+          step x = op (if up then "+" else "-") x (HsIntLit sp 1)
+      body <- case t of
+        "Integer" -> Right (op (if up then "\0io:integerAdd" else "\0io:integerSub") value (HsIntLit sp 1))
+        "Int" -> do
+          edge <- boundFor sp (if up then "maxBound" else "minBound") tInt
+          let failure = HsApp sp (var "error") (HsStrLit sp (n ++ ": Int out of range"))
+          Right (HsIf sp (op "==" value edge) failure (step value))
+        _ -> case enumMethod "toEnum" t of
+          Just decode -> let code = maybe "fromEnum" id (enumMethod "fromEnum" t)
+                         in Right (HsApp sp (var decode) (step (HsApp sp (var code) value)))
+          Nothing -> Left (show sp ++ ": cannot resolve " ++ n ++ " for " ++ t)
+      pure (HsLambda sp [PVar sp arg] body)
+    select :: (Span,String,Type) -> Either String [(UseKey,HsExpr)]
+    select (_,n,_) | isGiven n || stackFunction n || isStackPrimitive n = Right []
+    select (sp,n,ty) | n == "minBound" || n == "maxBound" = do
+      bound <- boundFor sp n (applySubst sub ty)
       pure [(useKey sp n,bound)]
     select (sp,"foldr",ty) = case applySubst sub ty of
       TFun _ (TFun _ (TFun (TApp m _) _)) -> do
@@ -1022,7 +1063,18 @@ specializeUses unit keys own (S _ sub _ _ _ ev) ds = do
       case lookup "\0integerRange" own of
         Just fn -> Right [(useKey sp "\0integerRange",HsVar sp [fn])]
         Nothing -> Left (show sp ++ ": missing Integer enumeration helper")
-    select (_,"\0integerRange",_) = Right []
+    select (sp,"\0integerRange",ty) = case applySubst sub ty of
+      TCon t | t /= "Int" && t /= "Char" -> case (lookup "\0ordinalRange" own,enumMethod "toEnum" t) of
+        (Just range,Just decode) ->
+          let var n = HsVar sp [n]
+              code = maybe "fromEnum" id (enumMethod "fromEnum" t)
+              top = if t == "Bool" then Just "True" else lookup (dictionaryKey "enumEnd" t) own
+              upper = case top of
+                Nothing -> HsCon sp ["#Uhs.Base.Nothing"]
+                Just c -> HsApp sp (HsCon sp ["#Uhs.Base.Just"]) (HsCon sp [c])
+          in Right [(useKey sp "\0integerRange",foldl (HsApp sp) (var range) [var code,var decode,upper])]
+        _ -> Left (show sp ++ ": cannot select Enum range for " ++ t)
+      _ -> Right []
     select (sp,n,_) | n == "\0io:bigLiteral" || n == "magnitude" = case lookup "\0bigLiteral" own of
       Just fn -> Right [(useKey sp n,HsVar sp [fn])]
       Nothing -> Left (show sp ++ ": missing Integer literal reader")
@@ -1050,8 +1102,13 @@ specializeUses unit keys own (S _ sub _ _ _ ev) ds = do
               _ -> HsVar sp ["\0io:integerToInt"]
         pure [(useKey sp "fromInteger",result)]
       _ -> Left (show sp ++ ": invalid fromInteger type")
+    select (sp,n,ty) | n == "succ" || n == "pred" = case applySubst sub ty of
+      TFun (TCon t) _ -> do
+        fn <- neighbour sp n t
+        pure [(useKey sp n,fn)]
+      _ -> Left (show sp ++ ": cannot resolve " ++ n ++ " argument")
     select (sp,n,ty) | n == "fromEnum" || n == "toEnum" = case applySubst sub ty of
-      TFun a b -> case lookup (dictionaryKey n (prettyType (if n == "fromEnum" then a else b))) own of
+      TFun a b -> case enumMethod n (prettyType (if n == "fromEnum" then a else b)) of
         Just f -> Right [(useKey sp n,HsVar sp [f])]
         Nothing | n == "toEnum" && b == tInt -> Right [(useKey sp n,HsVar sp ["id"])]
         Nothing | n == "toEnum" && b /= tChar -> Left (show sp ++ ": cannot resolve toEnum result " ++ prettyType b)

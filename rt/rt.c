@@ -4097,10 +4097,12 @@ static W uhs_runtime_invoke(UhsRT *rt, int label, W node, int argc, W *argv) {
       else result = UHS_MKCHAR(ch + (label == L_TO_LOWER ? UHS_CHAR_DELTA(ch,uhs_lower) : UHS_CHAR_DELTA(ch,uhs_upper)));
       break;
     }
-    case L_CHR: {
+    case L_CHR: case L_TOENUM: {
       int64_t code = uhs_expect_int(rt, a);
-      if (code < 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff))
-        uhs_die("chr: invalid Unicode codepoint");
+      /* Char includes surrogate code points, just like Char ranges. The
+         external UTF-8 decoder and Text.pack enforce scalar semantics. */
+      if (code < 0 || code > 0x10ffff)
+        uhs_die(label == L_CHR ? "chr: invalid Unicode codepoint" : "toEnum: invalid Unicode codepoint");
       result = UHS_MKCHAR((uint32_t)code);
       break;
     }
@@ -4114,13 +4116,6 @@ static W uhs_runtime_invoke(UhsRT *rt, int label, W node, int argc, W *argv) {
         result = uhs_mk_int(rt,info->tag == 5 ? 1 : (int64_t)info->entry);
       }
       break;
-    case L_TOENUM: {
-      int64_t code = uhs_expect_int(rt, a);
-      if (code < 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff))
-        uhs_die("toEnum: invalid Unicode codepoint");
-      result = UHS_MKCHAR((uint32_t)code);
-      break;
-    }
     case L_PRINT: result = uhs_make_node(rt, &uhs_info_io_print, 1, a, 0, 0); break;
     case L_PUTSTR: result = uhs_make_node(rt, &uhs_info_io_putstr, 1, a, 0, 0); break;
     case L_PUTSTRLN: result = uhs_make_node(rt, &uhs_info_io_putstrln, 1, a, 0, 0); break;

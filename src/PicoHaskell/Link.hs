@@ -373,9 +373,20 @@ linkUnit (Linked freshId0 (S next sub kinds aliases _ prior) env interfaces grou
         layout:_ -> layout
         [] -> []
       values = [Export 'v' n v (memberOf local n) (selector n) | (n,v) <- own, take 1 n /= "\0"]
-      methods = [Export 'd' n v "" [] | (n,v) <- own, take 6 n == "\0dict:"] ++
+      -- Instance information is available even if a module hides every
+      -- constructor. Use defining names, not a caller's import aliases.
+      endpoints = concatMap bounds original
+      bounds (HsDataDecl _ _ t [] cs deriv) | not (null cs) && all nullary cs =
+        let names = [n | HTCon _ n <- deriv]
+            entry n c = (dictionaryKey n (inModule m t),inModule m (conName c))
+        in [entry "enumEnd" (last cs) | "Enum" `elem` names] ++
+           (if "Bounded" `elem` names then [entry "minBound" (head cs),entry "maxBound" (last cs)] else [])
+      bounds _ = []
+      nullary (HsConDecl _ _ []) = True
+      nullary _ = False
+      methods = [Export 'd' n v "" [] | (n,v) <- endpoints ++ own, take 6 n == "\0dict:"] ++
                 [Export 'd' ("\0base:" ++ n) v "" [] | m == "Uhs.Base",(n,v) <- own,n `elem` ["sum","product"]] ++
-                [Export 'd' ('\0':n) v "" [] | m == "Uhs.Read",(n,v) <- own,n `elem` ["bigLiteral","integerRange"]] ++
+                [Export 'd' ('\0':n) v "" [] | m == "Uhs.Read",(n,v) <- own,n `elem` ["bigLiteral","integerRange","ordinalRange","boolFromCode"]] ++
                 [Export 'd' (dictionaryKey method (inModule m typ)) v "" [] |
                    (modname,typ) <- [("Control.Monad.Reader","ReaderT"),("Control.Monad.State","State"),
                                      ("Control.Monad.State.Strict","State"),("Control.Monad.Writer","WriterT")],
@@ -387,7 +398,7 @@ linkUnit (Linked freshId0 (S next sub kinds aliases _ prior) env interfaces grou
   exposed <- phase "MODULE" (moduleExports m (local ++ values) exportViews exports)
   let iface = Interface (exposed ++ methods) (collectFixities ds ++ prec)
   let methodKeys = [n | (n,_) <- introduced ++ env, isClassMethod n]
-  final <- phase "TYPE" (specializeUses m methodKeys (own ++ inherited) state renamed)
+  final <- phase "TYPE" (specializeUses m methodKeys (endpoints ++ own ++ inherited) state renamed)
   pure (Linked end state (introduced ++ env) ((m,iface):interfaces) (final:groups) table)
   where
     needsNumeric (HsTypeSig _ _ _ ty) = numericType ty
@@ -422,6 +433,17 @@ standardSource "Uhs.Read" = Just (unlines
   , "bigLiteral :: String -> Integer"
   , "bigLiteral ('0':p:xs) | p == 'b' || p == 'B' = fst (head (digits 2 xs))"
   , "bigLiteral s = fst (head (unsigned s))"
+  , "boolFromCode :: Int -> Bool", "boolFromCode 0 = False", "boolFromCode 1 = True"
+  , "boolFromCode _ = error \"toEnum: invalid Bool ordinal\""
+  , "ordinalRange :: (a -> Int) -> (Int -> a) -> Maybe a -> a -> Maybe a -> Maybe a -> [a]"
+  , "ordinalRange code decode upper x second end = map decode indices where"
+  , "  lo = code x"
+  , "  steps y = let n = code y in case end of"
+  , "    Just z -> [lo,n .. code z]"
+  , "    Nothing -> case upper of { Nothing -> [lo,n ..]; Just u -> [lo,n .. if n < lo then 0 else code u] }"
+  , "  indices = case second of"
+  , "    Just y -> steps y"
+  , "    Nothing -> case end of { Just z -> [lo .. code z]; Nothing -> case upper of { Nothing -> [lo ..]; Just u -> [lo .. code u] } }"
   , "integerRange :: Integer -> Maybe Integer -> Maybe Integer -> [Integer]"
   , "integerRange x second end = go x where"
   , "  delta = case second of { Nothing -> 1; Just y -> y-x }"

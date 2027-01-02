@@ -411,7 +411,7 @@ numEsc base pos inp =
      then Left (show pos ++ ": bad numeric escape")
      else
        let v = foldl (\a c -> min 1114112 (a * base + digitVal c)) 0 ds
-       in if v > 1114111 || (v >= 55296 && v <= 57343)
+       in if v > 1114111
           then Left (show pos ++ ": escape out of range")
           else Right (EC (toEnum v), text, advanceN pos text, rest)
 
