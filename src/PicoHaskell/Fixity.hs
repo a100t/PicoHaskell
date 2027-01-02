@@ -500,9 +500,9 @@ lowerBlock :: FixTable -> Span -> [HsStmt] -> HsExpr
 lowerBlock _ _ [HsExprStmt _ e] = e
 lowerBlock tbl@(FixTable _ names _ _ _) sp (st:rest) =
   let body = lowerBlock tbl sp rest
-      call s op a b = HsApp s (HsApp s (HsVar s [op]) a) b
+      call s op a b = HsApp s (HsApp s (HsVar s ["\0do",op]) a) b
       success s p = HsAlt s p (HsUnRhs body []) []
-      failure s = HsAlt s (PWild s) (HsUnRhs (HsApp s (HsVar s ["fail"])
+      failure s = HsAlt s (PWild s) (HsUnRhs (HsApp s (HsVar s ["\0do","fail"])
         (HsStrLit s ("Pattern match failure in do expression at " ++ show s ++ ""))) []) []
       simple (PVar _ _) = True
       simple (PWild _) = True

@@ -4,6 +4,7 @@ module PicoHaskell.Specialize where
 import PicoHaskell.Ast
 import PicoHaskell.Fixity
 import PicoHaskell.Index
+import PicoHaskell.Pass (Pass(..), abort, inspect, modify)
 import PicoHaskell.SrcLoc
 import PicoHaskell.Type
 
@@ -127,6 +128,15 @@ expandInstances m symbols imported inherited original = fmap concat (mapM expand
       if null methods || any (\(HsMatch _ n _ _) -> not (n `elem` ["show","showsPrec"])) (concatMap equationsOf methods)
         then Left (show sp ++ ": expected show or showsPrec")
         else Right (declare "show" render simple ++ extra)
+    expand (HsInstDecl sp Nothing (HTApp _ (HTCon _ "Bounded") target@(HTCon _ t)) methods) = do
+      let lower n = case matches methods n of
+            [HsMatch loc _ [] rhs] ->
+              let key = dictionaryKey ("bound:" ++ n) (qualify t)
+              in Right [HsTypeSig sp [key] Nothing target,HsPatBind loc (PVar loc key) rhs]
+            _ -> Left (show sp ++ ": expected a single Bounded definition of " ++ n)
+      case [n | HsMatch _ n _ _ <- concatMap equationsOf methods,not (n `elem` ["minBound","maxBound"])] of
+        n:_ -> Left (show sp ++ ": unknown Bounded method '" ++ n ++ "'")
+        [] -> fmap concat (mapM lower ["minBound","maxBound"])
     expand (HsInstDecl sp Nothing headTy@(HTApp _ (HTCon _ "Enum") target@(HTCon _ t)) methods) = do
       let lower (n,sig) = case matches methods n of
             [] -> Left (show sp ++ ": missing Enum method '" ++ n ++ "'")
@@ -646,8 +656,8 @@ actionUse methods sp name ty = do
         pure (lam ["\0mx","\0my"] (call bind [x,call (var "const") [y]]))
     _ -> get op
 
-specializeUses :: String -> [String] -> [(String,String)] -> S -> [HsDecl] -> Either String [HsDecl]
-specializeUses unit keys own (S _ sub _ _ _ ev) ds = do
+specializeUses :: String -> [String] -> [(String,String)] -> TypeEnv -> S -> [HsDecl] -> Either String [HsDecl]
+specializeUses unit keys own schemes (S _ sub _ _ _ ev) ds = do
   pairs <- fmap concat (mapM select uses)
   let insert pair@(key,_) tree = let i = useSlot key in putId i (pair:atId [] i tree) tree
       choices = foldr insert Vacant pairs
@@ -1002,21 +1012,80 @@ specializeUses unit keys own (S _ sub _ _ _ ev) ds = do
              in case lookup (dictionaryKey "elems" (outer t)) own of
                Just impl -> Right (HsVar sp [impl])
                Nothing -> Left (show sp ++ ": no Foldable instance for " ++ prettyType t)
-    boundFor sp n ty =
-      let limit a b = if n == "minBound" then a else b
-      in case ty of
-        TCon "Int" -> Right (limit (HsNegApp sp (HsIntLit sp minBound)) (HsIntLit sp maxBound))
-        TCon "Bool" -> Right (HsCon sp [limit "False" "True"])
-        TCon "Char" -> Right (HsCharLit sp (toEnum (limit 0 1114111)))
-        TCon "#Uhs.Base.Ordering" -> Right (HsCon sp [limit "#Uhs.Base.LT" "#Uhs.Base.GT"])
-        TCon t | Just c <- lookup (dictionaryKey n t) own -> Right (HsCon sp [c])
-        TTuple ts -> fmap (HsTuple sp) (mapM (boundFor sp n) ts)
-        t -> Left (show sp ++ ": cannot select Bounded instance for " ++ prettyType t)
+    boundFor sp n target = do
+      (body,(_,defs)) <- runPass (build target) ([],[])
+      pure (if null defs then body else HsLet sp defs body)
+      where
+        limit a b = if n == "minBound" then a else b
+        build :: Type -> Pass ([(Type,String)],[HsDecl]) HsExpr
+        build ty = case ty of
+          TCon "Int" -> pure (limit (HsNegApp sp (HsIntLit sp minBound)) (HsIntLit sp maxBound))
+          TCon "Bool" -> pure (HsCon sp [limit "False" "True"])
+          TCon "Char" -> pure (HsCharLit sp (toEnum (limit 0 1114111)))
+          TCon "#Uhs.Base.Ordering" -> pure (HsCon sp [limit "#Uhs.Base.LT" "#Uhs.Base.GT"])
+          TCon t | Just c <- lookup (dictionaryKey n t) own -> pure (HsCon sp [c])
+          TCon t | Just v <- lookup (dictionaryKey ("bound:" ++ n) t) own -> pure (HsVar sp [v])
+          TTuple ts -> fmap (HsTuple sp) (mapM build ts)
+          _ -> productBound ty []
+          where
+            -- Use the constructor's checked scheme, so aliases, strict
+            -- fields and hidden constructors all follow the same path.
+            productBound (TApp f x) args = productBound f (x:args)
+            productBound (TCon t) args
+              | Just c <- lookup (dictionaryKey "boundProduct" t) own,
+                Just (Scheme vs sig) <- lookup c schemes, length vs == length args = do
+                  known <- inspect fst
+                  case lookup ty known of
+                    Just name -> pure (HsVar sp [name])
+                    Nothing | length known >= 128 -> abort (show sp ++ ": Bounded instance expansion limit exceeded")
+                    Nothing -> do
+                      -- Publish the lazy binding before descending: recursive
+                      -- fields point back to it and repeated subtrees share it.
+                      let name = "\0bound:" ++ show sp ++ ":" ++ show (length known)
+                      modify (\(_,defs) -> ((ty,name):known,defs))
+                      xs <- mapM build (fields (replaceVars (zip vs args) sig))
+                      let rhs = foldl (HsApp sp) (HsCon sp [c]) xs
+                          def = HsPatBind sp (PVar sp name) (HsUnRhs rhs [])
+                      modify (\(seen,defs) -> (seen,def:defs))
+                      pure (HsVar sp [name])
+            productBound _ _ = abort (show sp ++ ": cannot select Bounded instance for " ++ prettyType ty)
+            fields (TFun x rest) = x:fields rest
+            fields _ = []
     enumMethod "toEnum" "Bool" = lookup "\0boolFromCode" own
     enumMethod "toEnum" "Char" = Just "toEnum"
     enumMethod "toEnum" "Integer" = Just "id"
     enumMethod "fromEnum" "Integer" = Just "\0io:integerToInt"
     enumMethod n t = lookup (dictionaryKey n t) own
+    -- Bracket syntax and named methods use the same range implementation.
+    -- Int and Char keep the native application spine for fusion. A named
+    -- method can be passed around or partially applied, so bind only the
+    -- arguments present in its particular form.
+    rangeFor sp (TCon "Integer") = case lookup "\0integerRange" own of
+      Just fn -> Right (Just (HsVar sp [fn]))
+      Nothing -> Left (show sp ++ ": missing Integer enumeration helper")
+    rangeFor sp (TCon t) | t /= "Int" && t /= "Char" =
+      case (lookup "\0ordinalRange" own,enumMethod "toEnum" t) of
+        (Just range,Just decode) ->
+          let var n = HsVar sp [n]
+              code = maybe "fromEnum" id (enumMethod "fromEnum" t)
+              top = if t == "Bool" then Just "True" else lookup (dictionaryKey "enumEnd" t) own
+              upper = case top of
+                Nothing -> HsCon sp ["#Uhs.Base.Nothing"]
+                Just c -> HsApp sp (HsCon sp ["#Uhs.Base.Just"]) (HsCon sp [c])
+          in Right (Just (foldl (HsApp sp) (var range) [var code,var decode,upper]))
+        _ -> Left (show sp ++ ": cannot select Enum range for " ++ t)
+    rangeFor _ _ = Right Nothing
+    namedRange sp n fn =
+      let stepped = n == "enumFromThen" || n == "enumFromThenTo"
+          bounded = n == "enumFromTo" || n == "enumFromThenTo"
+          start = "\0rangeStart"
+          next = "\0rangeStep"
+          end = "\0rangeEnd"
+          names = start : [next | stepped] ++ [end | bounded]
+          opt True v = HsApp sp (HsCon sp ["#Uhs.Base.Just"]) (HsVar sp [v])
+          opt False _ = HsCon sp ["#Uhs.Base.Nothing"]
+      in HsLambda sp (map (PVar sp) names)
+           (foldl (HsApp sp) fn [HsVar sp [start],opt stepped next,opt bounded end])
     -- Resolve one step with the same methods as ranges. Keep the Int
     -- boundary checks ahead of wrapping arithmetic; Integer has no bound.
     neighbour sp n t = do
@@ -1059,22 +1128,12 @@ specializeUses unit keys own (S _ sub _ _ _ ev) ds = do
         pure [(useKey sp "\0io:toList",fn)]
       _ -> Left (show sp ++ ": invalid toList use")
     select (sp,"magnitude",ty) | applySubst sub ty /= TCon "Integer" = Right []
-    select (sp,"\0integerRange",ty) | applySubst sub ty == TCon "Integer" =
-      case lookup "\0integerRange" own of
-        Just fn -> Right [(useKey sp "\0integerRange",HsVar sp [fn])]
-        Nothing -> Left (show sp ++ ": missing Integer enumeration helper")
-    select (sp,"\0integerRange",ty) = case applySubst sub ty of
-      TCon t | t /= "Int" && t /= "Char" -> case (lookup "\0ordinalRange" own,enumMethod "toEnum" t) of
-        (Just range,Just decode) ->
-          let var n = HsVar sp [n]
-              code = maybe "fromEnum" id (enumMethod "fromEnum" t)
-              top = if t == "Bool" then Just "True" else lookup (dictionaryKey "enumEnd" t) own
-              upper = case top of
-                Nothing -> HsCon sp ["#Uhs.Base.Nothing"]
-                Just c -> HsApp sp (HsCon sp ["#Uhs.Base.Just"]) (HsCon sp [c])
-          in Right [(useKey sp "\0integerRange",foldl (HsApp sp) (var range) [var code,var decode,upper])]
-        _ -> Left (show sp ++ ": cannot select Enum range for " ++ t)
-      _ -> Right []
+    select (sp,"\0integerRange",ty) = do
+      range <- rangeFor sp (applySubst sub ty)
+      pure [(useKey sp "\0integerRange",fn) | Just fn <- [range]]
+    select (sp,n,TFun a _) | n `elem` rangeNames = do
+      range <- rangeFor sp (applySubst sub a)
+      pure [(useKey sp n,namedRange sp n fn) | Just fn <- [range]]
     select (sp,n,_) | n == "\0io:bigLiteral" || n == "magnitude" = case lookup "\0bigLiteral" own of
       Just fn -> Right [(useKey sp n,HsVar sp [fn])]
       Nothing -> Left (show sp ++ ": missing Integer literal reader")
@@ -1105,6 +1164,9 @@ specializeUses unit keys own (S _ sub _ _ _ ev) ds = do
     select (sp,n,ty) | n == "succ" || n == "pred" = case applySubst sub ty of
       TFun (TCon t) _ -> do
         fn <- neighbour sp n t
+        pure [(useKey sp n,fn)]
+      TFun (TVar v) _ | integralId v -> do
+        fn <- neighbour sp n "Int"
         pure [(useKey sp n,fn)]
       _ -> Left (show sp ++ ": cannot resolve " ++ n ++ " argument")
     select (sp,n,ty) | n == "fromEnum" || n == "toEnum" = case applySubst sub ty of

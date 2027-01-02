@@ -258,6 +258,9 @@ renameFreshPat env p = do
 renameExpr :: Env -> HsExpr -> R HsExpr
 renameExpr env e = case e of
   HsVar sp ["\0missingField"] -> pure (HsVar sp ["undefined"])
+  -- Ordinary do notation denotes the class operations even if a user
+  -- hides them from Prelude or binds a local operator with the same name.
+  HsVar sp ["\0do",op] -> pure (HsVar sp [op])
   HsVar sp q -> pure (HsVar sp (resolveQName env q))
   HsApp sp f a -> do
     f' <- renameExpr env f

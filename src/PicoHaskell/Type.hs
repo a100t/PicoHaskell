@@ -336,9 +336,15 @@ bindVar sp v t
       _ | hasFunction t -> failAt sp "no Eq instance for function types"
       _ -> store
   | enumId v = case t of
+      -- Keep the choice of Int or Integer open until the result type of
+      -- succ, pred or a named range is known. Both constraints must hold.
+      TVar w | integralId w -> store
+      TVar w | fractionalId w -> invalidEnum
       TVar w | numericId w -> do
-        bindVar sp w tInt
-        bindVar sp v tInt
+        i <- freshId
+        let a = TVar (integralBase+i)
+        bindVar sp w a
+        bindVar sp v a
       TVar w | not (enumId w) -> bindVar sp w (TVar v)
       TVar _ -> store
       TRigid w | enumId w -> store
@@ -431,6 +437,9 @@ enumId n = n >= enumBase
 enumKey :: String -> String
 enumKey name = "\0enum:" ++ name
 
+rangeNames :: [String]
+rangeNames = ["enumFrom","enumFromTo","enumFromThen","enumFromThenTo"]
+
 numericVar :: TI Type
 numericVar = do
   n <- freshId
@@ -449,7 +458,7 @@ remember sp name ty = updateEvidence (\ev ->
       TFun (TApp m _) _ | name `elem` ["null","length","\0io:toList"] -> NeedConstructor m:held
       _ | isEffect name -> NeedConstructor (actionConstructor ty) : NeedType (effectParameter name ty) : held
       TFun _ result | name == "toEnum" -> NeedType result:held
-      TFun arg _ | name `elem` ["fromEnum","succ","pred"] -> NeedType arg:held
+      TFun arg _ | name `elem` ("fromEnum":"succ":"pred":rangeNames) -> NeedType arg:held
       TFun arg _ | name == "\0io:%" -> NeedType arg:held
       _ | name `elem` ["minBound","maxBound","\0integerRange"] -> NeedType ty:held
       -- A product of Num dictionaries is just as polymorphic as one.
@@ -478,7 +487,7 @@ monoidMethods = ["mempty","mappend","mconcat","<>"]
 
 needsEvidence :: String -> Bool
 needsEvidence n = isClassMethod n || isGiven n || isQualifiedFunction n || n `elem` monoidMethods || isReflection n || isEffect n || n `elem` ["\0io:toList","\0io:%","showList","foldr","minBound","maxBound","\0integerRange"] ||
-  isStackPrimitive n || isActionMethod n || n `elem` ["\0io:bigLiteral","show","shows","showsPrec","print","==","/=","<",">","<=",">=","compare","min","max","toInteger","fromInteger","fromRational","negate","abs","null","length","fromEnum","toEnum","succ","pred","encodeFloat"]
+  isStackPrimitive n || isActionMethod n || n `elem` ["\0io:bigLiteral","show","shows","showsPrec","print","==","/=","<",">","<=",">=","compare","min","max","toInteger","fromInteger","fromRational","negate","abs","null","length","fromEnum","toEnum","succ","pred","encodeFloat"] || n `elem` rangeNames
 
 -- Higher-kinded methods all return m a. Keep m monomorphic until the
 -- enclosing signature or use fixes it; a and the other arguments stay free.
@@ -971,6 +980,11 @@ fun2 a b c = TFun a (TFun b c)
 fun3 :: Type -> Type -> Type -> Type -> Type
 fun3 a b c d = TFun a (TFun b (TFun c d))
 
+enumRangeScheme :: Int -> Scheme
+enumRangeScheme arity =
+  let a = TVar enumBase
+  in Scheme [enumBase] (foldr TFun (TList a) (replicate arity a))
+
 builtinEnv :: TypeEnv
 builtinEnv =
   [ ("True", mono tBool), ("False", mono tBool), ("otherwise", mono tBool)
@@ -1039,6 +1053,8 @@ builtinEnv =
   , ("toEnum", Scheme [enumBase] (TFun tInt (TVar enumBase)))
   , ("succ", Scheme [enumBase] (TFun (TVar enumBase) (TVar enumBase)))
   , ("pred", Scheme [enumBase] (TFun (TVar enumBase) (TVar enumBase)))
+  , ("enumFrom", enumRangeScheme 1), ("enumFromTo", enumRangeScheme 2)
+  , ("enumFromThen", enumRangeScheme 2), ("enumFromThenTo", enumRangeScheme 3)
   , ("print", forall1 (\a -> TFun a (tIO tUnit)))
   , ("putStr", mono (TFun tString (tIO tUnit)))
   , ("putStrLn", mono (TFun tString (tIO tUnit)))
@@ -1717,6 +1733,9 @@ registerType d = case d of
   HsTypeDecl _ n params _ -> addType n params Nothing
   HsDataDecl sp _ n params cs deriv -> do
     addType n params Nothing
+    if any derivesBounded deriv && (null cs || (length cs /= 1 && not (all nullary cs)))
+      then failAt sp "deriving Bounded requires an enumeration or a single constructor"
+      else pure ()
     if any derivesEnum deriv then do
       if null params && all nullary cs then do
         ks <- getKinds
@@ -1733,6 +1752,8 @@ registerType d = case d of
   where
     derivesEnum (HTCon _ "Enum") = True
     derivesEnum _ = False
+    derivesBounded (HTCon _ "Bounded") = True
+    derivesBounded _ = False
     nullary (HsConDecl _ _ []) = True
     nullary _ = False
     addType n params _ = do

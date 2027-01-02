@@ -33,7 +33,7 @@ unitImports (HsModule _ _ _ imports _) = imports
 
 library :: String -> Maybe Interface
 library m = case m of
-  "Prelude" -> Just (Interface (map builtin public ++ types ++ floatQueries) defaultFixities)
+  "Prelude" -> Just (Interface (map builtin public ++ types ++ floatQueries ++ enumClasses) defaultFixities)
   "Data.Char" -> native ["toLower","toUpper","isSpace","isDigit","isAlpha","isAlphaNum","isUpper","isLower","isHexDigit","digitToInt","intToDigit"] (Export 'v' "isLetter" (ioKey "isAlpha") "" [] : map builtin ["ord","chr"])
   "Data.Word" -> provided ["Word8"]
   "Data.Foldable" -> native ["toList"] (map builtin ["foldr","null","length"])
@@ -102,8 +102,11 @@ library m = case m of
     queues = ["Chan","newChan","writeChan","readChan"]
     public = [n | (n,_) <- builtinEnv, take 4 n /= "host"]
     types = [Export 't' n n "" [] | (n,_) <- initialKinds]
+    enumClasses = [Export 't' n n "" [] | n <- ["Enum","Bounded"]]
     builtin n
       | n == "True" || n == "False" = Export 'c' n n "Bool" []
+      | n `elem` ("fromEnum":"toEnum":"succ":"pred":rangeNames) = Export 'v' n n "Enum" []
+      | n == "minBound" || n == "maxBound" = Export 'v' n n "Bounded" []
       | n `elem` map fst initialKinds = Export 't' n n "" []
       | otherwise = Export 'v' n n "" []
 
@@ -381,7 +384,11 @@ linkUnit (Linked freshId0 (S next sub kinds aliases _ prior) env interfaces grou
             entry n c = (dictionaryKey n (inModule m t),inModule m (conName c))
         in [entry "enumEnd" (last cs) | "Enum" `elem` names] ++
            (if "Bounded" `elem` names then [entry "minBound" (head cs),entry "maxBound" (last cs)] else [])
+      bounds (HsDataDecl _ _ t _ [c] deriv) = productBounds t c deriv
+      bounds (HsNewtypeDecl _ _ t _ c deriv) = productBounds t c deriv
       bounds _ = []
+      productBounds t c deriv = [(dictionaryKey "boundProduct" (inModule m t),inModule m (conName c)) |
+                                  HTCon _ "Bounded" <- deriv]
       nullary (HsConDecl _ _ []) = True
       nullary _ = False
       methods = [Export 'd' n v "" [] | (n,v) <- endpoints ++ own, take 6 n == "\0dict:"] ++
@@ -398,7 +405,7 @@ linkUnit (Linked freshId0 (S next sub kinds aliases _ prior) env interfaces grou
   exposed <- phase "MODULE" (moduleExports m (local ++ values) exportViews exports)
   let iface = Interface (exposed ++ methods) (collectFixities ds ++ prec)
   let methodKeys = [n | (n,_) <- introduced ++ env, isClassMethod n]
-  final <- phase "TYPE" (specializeUses m methodKeys (endpoints ++ own ++ inherited) state renamed)
+  final <- phase "TYPE" (specializeUses m methodKeys (endpoints ++ own ++ inherited) (introduced ++ env) state renamed)
   pure (Linked end state (introduced ++ env) ((m,iface):interfaces) (final:groups) table)
   where
     needsNumeric (HsTypeSig _ _ _ ty) = numericType ty
